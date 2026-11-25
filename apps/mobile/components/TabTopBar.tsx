@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { MapPin } from 'lucide-react-native';
 import { typography, spacing, radii, layout } from '@pc/tokens';
 import { useThemeColors } from '../theme';
-import PCMonogram from './PCMonogram';
+import PCMonogram, { MONOGRAM_ON_SAGE } from './PCMonogram';
 
 interface Props {
   /** Show the location pill next to the monogram. Defaults to false. */
@@ -25,7 +25,7 @@ export default function TabTopBar({ showLocation = false, right, extraTop = 0 }:
     <View style={[styles.bar, { paddingTop: 12 + extraTop }]}>
       <View style={styles.left}>
         <View style={[styles.monogram, { backgroundColor: c.sage }]}>
-          <PCMonogram size={18} color={c.warm} />
+          <PCMonogram size={18} color={MONOGRAM_ON_SAGE} strokeDp={1.3} />
         </View>
         {showLocation && (
           <TouchableOpacity style={[styles.locationPill, { backgroundColor: c.card, borderColor: c.line }]}>

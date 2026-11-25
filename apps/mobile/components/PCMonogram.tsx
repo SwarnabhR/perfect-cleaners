@@ -1,19 +1,36 @@
+import { memo } from 'react';
 import Svg, { Line, Path } from 'react-native-svg';
 
+/** Off-white used for the mark on its sage tile in every theme (dark-mode `warm`). */
+export const MONOGRAM_ON_SAGE = '#F0EDE8';
+
 interface Props {
+  /** Rendered width in dp. Height follows the 120:140 aspect ratio. */
   size?: number;
   color?: string;
+  /** Visible stroke thickness in dp, independent of `size`. */
+  strokeDp?: number;
 }
 
-export default function PCMonogram({ size = 32, color = '#fff' }: Props) {
+// The glyph spans x 32–96 / y 14–126 inside the original 120×140 artboard, so a
+// 0-based viewBox renders it 4 units right of centre. Shifting the viewBox by 4
+// centres it optically inside a square tile.
+const VIEWBOX = '4 0 120 140';
+
+function PCMonogram({ size = 32, color = MONOGRAM_ON_SAGE, strokeDp = 1.5 }: Props) {
+  // Convert the requested on-screen thickness into viewBox units so the mark
+  // never collapses to a hairline at small sizes (the old fixed 2.2 units
+  // rendered ~0.6dp at the login size).
+  const strokeWidth = (strokeDp * 120) / size;
+
   return (
     <Svg
       width={size}
       height={size * (140 / 120)}
-      viewBox="0 0 120 140"
+      viewBox={VIEWBOX}
       fill="none"
       stroke={color}
-      strokeWidth={2.2}
+      strokeWidth={strokeWidth}
       strokeLinecap="round"
     >
       <Line x1="32" y1="14" x2="32" y2="126" />
@@ -23,3 +40,5 @@ export default function PCMonogram({ size = 32, color = '#fff' }: Props) {
     </Svg>
   );
 }
+
+export default memo(PCMonogram);

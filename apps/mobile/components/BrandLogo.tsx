@@ -1,58 +1,86 @@
-import { View, Text, StyleSheet } from 'react-native';
-import { typography, radii } from '@pc/tokens';
+import { memo } from 'react';
+import { View, Text, StyleSheet, useWindowDimensions } from 'react-native';
+import { typography } from '@pc/tokens';
 import { useThemeColors } from '../theme';
-import PCMonogram from './PCMonogram';
+import PCMonogram, { MONOGRAM_ON_SAGE } from './PCMonogram';
 
 interface Props {
-  /** Size of the monogram container. Defaults to 64. */
+  /** Size of the monogram tile. Defaults to 'lg'. */
   size?: 'sm' | 'md' | 'lg';
-  /** Show tagline below wordmark. Defaults to false. */
+  /** Optional tagline below the wordmark. */
   tagline?: string;
 }
 
+// Base sizes at a 390dp-wide reference screen; scaled to the device width below.
 const SIZES = {
-  sm: { container: 32, monogram: 18, containerRadius: 8 },
-  md: { container: 48, monogram: 26, containerRadius: 10 },
-  lg: { container: 64, monogram: 34, containerRadius: 12 },
+  sm: { tile: 40, mark: 20, radius: 10, wordmark: 15, spacing: 3,   stroke: 1.4 },
+  md: { tile: 52, mark: 26, radius: 12, wordmark: 18, spacing: 3.5, stroke: 1.6 },
+  lg: { tile: 72, mark: 36, radius: 16, wordmark: 22, spacing: 4,   stroke: 1.8 },
 } as const;
 
+const REFERENCE_WIDTH = 390;
+
 /**
- * Shared brand block: rounded monogram square + "PERFECT CLEANERS" wordmark.
- * Used on the splash screen and the login screen.
+ * Shared brand block: sage monogram tile + "PERFECT CLEANERS" wordmark.
+ * Scales with screen width (clamped) so the lockup never overflows on narrow
+ * phones or looks undersized on large ones.
  */
-export default function BrandLogo({ size = 'lg', tagline }: Props) {
+function BrandLogo({ size = 'lg', tagline }: Props) {
   const c = useThemeColors();
-  const { container, monogram, containerRadius } = SIZES[size];
+  const { width } = useWindowDimensions();
+  const base = SIZES[size];
+
+  // 0.85× on a 330dp phone, 1.15× cap on tablets / foldables.
+  const scale = Math.min(1.15, Math.max(0.85, width / REFERENCE_WIDTH));
+  const tile = Math.round(base.tile * scale);
+  const mark = Math.round(base.mark * scale);
+  const wordmarkSize = Math.round(base.wordmark * scale);
 
   return (
     <View style={styles.root}>
       <View
         style={[
-          styles.monogramWrap,
-          { width: container, height: container, borderRadius: containerRadius, backgroundColor: c.sage },
+          styles.tile,
+          { width: tile, height: tile, borderRadius: base.radius * scale, backgroundColor: c.sage },
         ]}
       >
-        <PCMonogram size={monogram} color={c.warm} />
+        <PCMonogram size={mark} color={MONOGRAM_ON_SAGE} strokeDp={base.stroke} />
       </View>
-      <Text style={[styles.wordmark, { color: c.fg }]}>PERFECT CLEANERS</Text>
-      {tagline ? <Text style={[styles.tagline, { color: c.fg3 }]}>{tagline}</Text> : null}
+      <Text
+        style={[
+          styles.wordmark,
+          { color: c.fg, fontSize: wordmarkSize, letterSpacing: base.spacing * scale },
+        ]}
+        numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.7}
+      >
+        PERFECT CLEANERS
+      </Text>
+      {tagline ? (
+        <Text style={[styles.tagline, { color: c.fg3 }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
+          {tagline}
+        </Text>
+      ) : null}
     </View>
   );
 }
 
+export default memo(BrandLogo);
+
 const styles = StyleSheet.create({
-  root: { alignItems: 'center', gap: 8 },
-  monogramWrap: { alignItems: 'center', justifyContent: 'center', overflow: 'hidden', marginBottom: 4 },
+  root: { alignItems: 'center', gap: 8, alignSelf: 'stretch', paddingHorizontal: 8 },
+  tile: { alignItems: 'center', justifyContent: 'center', marginBottom: 6 },
   wordmark: {
     fontFamily: typography.serif,
-    fontSize: (typography as any)['2xl'] ?? 24,
-    letterSpacing: 4,
     textTransform: 'uppercase',
+    textAlign: 'center',
   },
   tagline: {
     fontFamily: typography.sans,
-    fontSize: (typography as any).xs ?? 11,
+    fontSize: 11,
     letterSpacing: 2,
     textTransform: 'uppercase',
+    textAlign: 'center',
   },
 });
