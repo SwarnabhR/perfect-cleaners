@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ScrollView, View, Text, TouchableOpacity,
   StyleSheet, ActivityIndicator,
@@ -104,10 +104,12 @@ export default function WorkerHome() {
       });
   }, [uid]);
 
-  const towerGroups: TowerGroupSummary[] = resolveTowerGroups(sessions);
+  const towerGroups: TowerGroupSummary[] = useMemo(() => resolveTowerGroups(sessions), [sessions]);
 
-  const total = towerGroups.reduce((sum, g) => sum + g.totalCars, 0);
-  const done  = towerGroups.reduce((sum, g) => sum + g.completedCars, 0);
+  const { total, done } = useMemo(() => ({
+    total: towerGroups.reduce((sum, g) => sum + g.totalCars, 0),
+    done:  towerGroups.reduce((sum, g) => sum + g.completedCars, 0),
+  }), [towerGroups]);
   const pct   = total > 0 ? Math.round((done / total) * 100) : 0;
 
   const assignedSocieties = worker ? getAssignedSocieties(worker) : [];
@@ -118,7 +120,7 @@ export default function WorkerHome() {
   const firstName = (worker?.name ?? 'Worker').split(' ')[0];
   const initials  = (worker?.name ?? '?').split(' ').map(w => w[0]).slice(0, 2).join('').toUpperCase();
 
-  const s = makeStyles(c);
+  const s = useMemo(() => makeStyles(c), [c]);
 
   return (
     <ScrollView

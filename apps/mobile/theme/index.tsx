@@ -7,11 +7,16 @@ export type AppTheme = 'light';
 export type ColorPalette = typeof colorsLight;
 type ThemeCtx = { theme: AppTheme; colors: ColorPalette };
 
-const Ctx = createContext<ThemeCtx>({ theme: 'light', colors: colorsLight });
+// Module-level constant: a fresh object literal per render would change the
+// context value identity and re-render every useTheme()/useThemeColors()
+// consumer whenever the root re-renders.
+const THEME_VALUE: ThemeCtx = { theme: 'light', colors: colorsLight };
+
+const Ctx = createContext<ThemeCtx>(THEME_VALUE);
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   return (
-    <Ctx.Provider value={{ theme: 'light', colors: colorsLight }}>
+    <Ctx.Provider value={THEME_VALUE}>
       {children}
     </Ctx.Provider>
   );

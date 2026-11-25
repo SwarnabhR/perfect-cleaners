@@ -1,7 +1,8 @@
-import { useEffect, useState, useCallback } from 'react';
+import { memo, useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
-  ScrollView, View, Text, TouchableOpacity,
+  FlatList, View, Text, TouchableOpacity,
   StyleSheet, ActivityIndicator, Alert,
+  type ListRenderItemInfo,
 } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 import { CheckCircle2, Circle, Loader } from 'lucide-react-native';
@@ -20,7 +21,6 @@ interface SessionCar extends CleaningSessionCar {
   sessionId: string;
   carIndex: number;
   sessionType: 'wash' | 'deep-clean';
-  logId?: string;
   service: 'wash' | 'deep-clean';
 }
 
@@ -131,28 +131,11 @@ export default function TowerDetail() {
           return unitSort(a, b);
         });
 
+        // (A per-snapshot cleaningLogs query used to run here to attach a
+        // `logId` nothing ever read — an extra network round-trip plus a second
+        // full-list re-render on every car update. Removed.)
         setCars(towerCars);
         setLoading(false);
-
-        // Load today's cleaning logs to enrich with logId
-        firestore()
-          .collection('cleaningLogs')
-          .where('workerId', '==', uid)
-          .where('cleanedAt', '>=', firestore.Timestamp.fromDate(today))
-          .get()
-          .then(logsSnap => {
-            const logMap = new Map<string, string>();
-            logsSnap.docs.forEach(d => {
-              const data = d.data();
-              const key = `${data.sessionId ?? ''}_${data.vehicleRegistration ?? ''}_${data.deepClean === true ? 'deep-clean' : 'wash'}`;
-              logMap.set(key, d.id);
-            });
-            setCars(prev => prev.map(cr => ({
-              ...cr,
-              logId: logMap.get(`${cr.sessionId}_${cr.carPlate}_${cr.service}`),
-            })));
-          })
-          .catch(() => {});
       }, err => {
         console.warn('[TowerDetail] sessions:', err.message);
         setLoading(false);
@@ -173,9 +156,17 @@ export default function TowerDetail() {
     }
   }, []);
 
+  // Refs keep markDone's identity stable. Depending on `marking`/`worker` state
+  // made it a new function after every tap and every profile snapshot, which
+  // invalidated every memoised row in the list.
+  const markingRef = useRef<string | null>(null);
+  const workerRef  = useRef(worker);
+  workerRef.current = worker;
+
   const markDone = useCallback(async (car: SessionCar) => {
-    if (marking || !uid || !worker) return;
-    const key = `${car.sessionId}-${car.carIndex}-${car.service}`;
+    if (markingRef.current || !uid || !workerRef.current) return;
+    const key = carKey(car);
+    markingRef.current = key;
     setMarking(key);
 
     try {
@@ -189,18 +180,26 @@ export default function TowerDetail() {
     } catch (err: any) {
       Alert.alert('Error', err?.message ?? 'Failed to mark car as done.');
     } finally {
+      markingRef.current = null;
       setMarking(null);
     }
-  }, [marking, uid, worker]);
+  }, [uid]);
 
-  const markTaskDone = useCallback(async (car: SessionCar) => {
-    await markDone(car);
-  }, [markDone]);
-
-  const done  = cars.filter(cr => cr.status === 'done').length;
+  const done  = useMemo(() => cars.filter(cr => cr.status === 'done').length, [cars]);
   const total = cars.length;
 
-  const s = makeStyles(c);
+  const s = useMemo(() => makeStyles(c), [c]);
+
+  const renderItem = useCallback(({ item }: ListRenderItemInfo<SessionCar>) => (
+    <CarRow
+      car={item}
+      isMarking={marking === carKey(item)}
+      onStartCleaning={markCleaning}
+      onMarkDone={markDone}
+      c={c}
+      s={s}
+    />
+  ), [marking, markCleaning, markDone, c, s]);
 
   return (
     <View style={[s.root]}>
@@ -210,42 +209,50 @@ export default function TowerDetail() {
           <Text style={s.headerCount}>{done}/{total}</Text>
         }
       />
-      <ScrollView contentContainerStyle={{ paddingBottom: spacing[10] }} showsVerticalScrollIndicator={false}>
-        {loading ? (
-          <ActivityIndicator style={{ marginTop: spacing[8] }} color={c.fg3} />
-        ) : cars.length === 0 ? (
-          <View style={s.emptyList}>
-            <Text style={s.emptyListText}>No cars scheduled for this tower today.</Text>
-          </View>
-        ) : (
-          <View style={s.carList}>
-            {cars.map(car => (
-              <CarRow
-                key={`${car.sessionId}-${car.carIndex}-${car.service}`}
-                car={car}
-                isMarking={marking === `${car.sessionId}-${car.carIndex}-${car.service}`}
-                onStartCleaning={() => markCleaning(car)}
-                onMarkDone={() => markTaskDone(car)}
-                c={c}
-                s={s}
-              />
-            ))}
-          </View>
-        )}
-      </ScrollView>
+      {loading ? (
+        <ActivityIndicator style={{ marginTop: spacing[8] }} color={c.fg3} />
+      ) : (
+        <FlatList
+          data={cars}
+          keyExtractor={carKey}
+          renderItem={renderItem}
+          extraData={marking}
+          contentContainerStyle={s.carList}
+          ItemSeparatorComponent={RowGap}
+          ListEmptyComponent={
+            <View style={s.emptyList}>
+              <Text style={s.emptyListText}>No cars scheduled for this tower today.</Text>
+            </View>
+          }
+          showsVerticalScrollIndicator={false}
+          // A tower can hold 300+ cars × 2 services; only mount what's near the viewport.
+          initialNumToRender={12}
+          maxToRenderPerBatch={10}
+          windowSize={7}
+          removeClippedSubviews
+        />
+      )}
     </View>
   );
 }
 
+function carKey(car: SessionCar): string {
+  return `${car.sessionId}-${car.carIndex}-${car.service}`;
+}
+
+function RowGap() {
+  return <View style={{ height: spacing[2] }} />;
+}
+
 // ─── Car Row ──────────────────────────────────────────────────────────────────
 
-function CarRow({
+const CarRow = memo(function CarRow({
   car, isMarking, onStartCleaning, onMarkDone, c, s,
 }: {
   car: SessionCar;
   isMarking: boolean;
-  onStartCleaning: () => void;
-  onMarkDone: () => void;
+  onStartCleaning: (car: SessionCar) => void;
+  onMarkDone: (car: SessionCar) => void;
   c: ReturnType<typeof useThemeColors>;
   s: ReturnType<typeof makeStyles>;
 }) {
@@ -301,7 +308,7 @@ function CarRow({
       {!isDone && (
         <TouchableOpacity
           style={[s.carAction, isCleaning ? s.carActionDone : s.carActionStart]}
-          onPress={isCleaning ? onMarkDone : onStartCleaning}
+          onPress={() => (isCleaning ? onMarkDone(car) : onStartCleaning(car))}
           disabled={isMarking}
           activeOpacity={0.8}
         >
@@ -313,7 +320,7 @@ function CarRow({
       )}
     </View>
   );
-}
+});
 
 // ─── Styles ───────────────────────────────────────────────────────────────────
 
@@ -321,7 +328,7 @@ function makeStyles(c: ReturnType<typeof useThemeColors>) {
   return StyleSheet.create({
     root:                  { flex: 1, backgroundColor: c.ink },
     headerCount:           { fontFamily: typography.mono, fontSize: 12, color: c.fg3, letterSpacing: 0.4 },
-    carList:               { paddingHorizontal: spacing[5], paddingTop: spacing[3], gap: spacing[2] },
+    carList:               { paddingHorizontal: spacing[5], paddingTop: spacing[3], paddingBottom: spacing[10] },
     emptyList:             { paddingVertical: spacing[6], paddingHorizontal: spacing[5] },
     emptyListText:         { fontFamily: typography.sans, fontSize: 13, color: c.fg3, textAlign: 'center', lineHeight: 20 },
     carRow:                { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: c.card, borderWidth: 1, borderColor: c.line, borderRadius: radii.md, padding: 12 },

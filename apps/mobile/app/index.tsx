@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { View, Text, Animated, StyleSheet, Platform } from 'react-native';
 import { useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -29,7 +29,9 @@ export default function Index() {
   const fadeAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
-    Animated.timing(fadeAnim, { toValue: 1, duration: 300, useNativeDriver: false }).start();
+    // Opacity is native-driver compatible — keeps the fade off the JS thread,
+    // which is busy with auth + Firestore routing during this exact window.
+    Animated.timing(fadeAnim, { toValue: 1, duration: 300, useNativeDriver: true }).start();
 
     if (Platform.OS === 'web') return;
 
@@ -81,10 +83,10 @@ export default function Index() {
     else router.replace(role === 'worker' ? '/(worker)/(tabs)' : '/(customer)/(tabs)');
   }
 
-  const s = StyleSheet.create({
+  const s = useMemo(() => StyleSheet.create({
     root: { flex: 1, backgroundColor: c.ink, alignItems: 'center', justifyContent: 'center' },
     webNotice: { fontFamily: typography.sans, fontSize: 13, color: c.fg3, letterSpacing: 0.2 },
-  });
+  }), [c]);
 
   if (Platform.OS === 'web') {
     return (
