@@ -12,8 +12,10 @@ export async function resolveRole(uid: string): Promise<StaffRole> {
     firestore().collection('admins').doc(uid).get(),
     firestore().collection('workers').doc(uid).get(),
   ]);
-  if (Boolean(adminSnap.exists)) return 'admin';
-  if (Boolean(workerSnap.exists)) return 'worker';
+  // RNFirebase v22+ made `exists` a method. Reading it as a property yields the
+  // function itself, which is always truthy — that resolved every user to admin.
+  if (adminSnap.exists()) return 'admin';
+  if (workerSnap.exists()) return 'worker';
   return 'customer';
 }
 

@@ -1,8 +1,9 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { adminPost, NetworkError, ApiError } from './webApi';
 
-// AsyncStorage-backed outbox for the admin actions that go over HTTP (approve
-// signup, mark paid, edit a society record). Firestore-direct writes are already
+// AsyncStorage-backed outbox for the actions that go over HTTP: admin ones
+// (approve signup, mark paid, edit a society record) and the worker's car taps
+// (start, mark done, not here, undo). Firestore-direct writes are already
 // queued by the SDK's own offline engine — this covers only the fetch calls,
 // which have no such queue. Replayed on reconnect by ConnectivityProvider.
 
@@ -80,7 +81,13 @@ export async function flush(): Promise<FlushResult> {
       } catch (err) {
         if (err instanceof NetworkError) break; // network gone again — keep from here on
         // No usable session yet (flushing on launch before sign-in) — keep and retry.
-        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) break;
+        // A 403 is NOT retried: it means this account lacks the role, which a
+        // replay can't fix, and keeping it would block every item behind it.
+        if (err instanceof ApiError && err.status === 401) break;
+        // 409 = the server's "already handled" guard (approve-signup: request
+        // already approved/rejected; record-payment: due already settled). On a
+        // replay that means the action — or someone else's — already landed.
+        if (err instanceof ApiError && err.status === 409) { sent++; continue; }
         failed++; // permanent server error — drop it
       }
     }
@@ -99,15 +106,30 @@ export async function flush(): Promise<FlushResult> {
 export async function postOrQueue<T = Record<string, unknown>>(
   path: string,
   body: unknown,
-): Promise<{ queued: boolean; data?: T }> {
+): Promise<{ queued: boolean; data?: T; queuedId?: string }> {
   try {
     const data = await adminPost<T>(path, body);
     return { queued: false, data };
   } catch (err) {
     if (err instanceof NetworkError) {
-      await enqueue(path, body);
-      return { queued: true };
+      const item = await enqueue(path, body);
+      return { queued: true, queuedId: item.id };
     }
     throw err;
   }
+}
+
+/**
+ * Drop one queued item before it is sent — the "undo" for an action taken
+ * offline. Returns false when it already went out (a replay ran first), in
+ * which case the caller must undo it on the server instead.
+ */
+export async function removeQueued(id: string): Promise<boolean> {
+  return serialize(async () => {
+    const items = await getPending();
+    const next = items.filter(i => i.id !== id);
+    if (next.length === items.length) return false;
+    await write(next);
+    return true;
+  });
 }

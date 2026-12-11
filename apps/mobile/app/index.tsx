@@ -35,8 +35,11 @@ export default function Index() {
 
     if (Platform.OS === 'web') return;
 
-    const unsubscribe = auth().onAuthStateChanged(async user => {
-      if (!user) { router.replace('/(auth)/login'); return; }
+    let retry: ReturnType<typeof setTimeout> | undefined;
+
+    // The role is read once and cached; a signed-in person is never sent back
+    // to sign-in or onboarding just because there is no network right now.
+    async function route(user: NonNullable<ReturnType<typeof auth>['currentUser']>) {
       try {
         const [cachedOnboarding, cachedRole] = await Promise.all([
           AsyncStorage.getItem(KEY_ONBOARDING),
@@ -57,7 +60,7 @@ export default function Index() {
         }
 
         const snap = await withTimeout(firestore().collection('customers').doc(user.uid).get(), 6000);
-        if (Boolean(snap.exists)) {
+        if (snap.exists()) {
           const data = snap.data()!;
           if (data.onboardingComplete === true) {
             const role = (data.role as string) || 'customer';
@@ -71,11 +74,19 @@ export default function Index() {
         }
         router.replace('/(onboarding)/name');
       } catch {
-        router.replace('/(onboarding)/name');
+        // Couldn't read the role (offline with an empty cache): keep the splash
+        // up and try again, rather than misrouting staff into customer onboarding.
+        retry = setTimeout(() => { void route(user); }, 4000);
       }
+    }
+
+    const unsubscribe = auth().onAuthStateChanged(user => {
+      if (retry) clearTimeout(retry);
+      if (!user) { router.replace('/(auth)/login'); return; }
+      void route(user);
     });
 
-    return () => unsubscribe();
+    return () => { unsubscribe(); if (retry) clearTimeout(retry); };
   }, []);
 
   function routeByRole(role: string) {

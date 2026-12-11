@@ -34,8 +34,17 @@ export async function adminPost<T = Record<string, unknown>>(
   body: unknown,
   opId?: string,
 ): Promise<T> {
-  const token = await auth().currentUser?.getIdToken();
-  if (!token) throw new ApiError('You are signed out. Please sign in again.', 401);
+  const user = auth().currentUser;
+  if (!user) throw new ApiError('You are signed out. Please sign in again.', 401);
+  // The sign-in itself lives on the phone and survives having no signal; only
+  // the hourly ID token needs the network to refresh. A refresh that fails
+  // offline is a network failure — so the action is queued, never lost.
+  let token: string;
+  try {
+    token = await user.getIdToken();
+  } catch {
+    throw new NetworkError();
+  }
 
   let res: Awaited<ReturnType<typeof fetch>>;
   try {

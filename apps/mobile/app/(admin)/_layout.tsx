@@ -18,9 +18,9 @@ export default function AdminStackLayout() {
   if (!checked) return null;
 
   return (
-    <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: c.ink } }}>
-      <Stack.Screen name="(tabs)" />
-      <Stack.Screen name="session/[id]" options={{ animation: 'slide_from_right' }} />
+    // Every non-tab admin screen (session detail and the More-menu pages) slides in.
+    <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: c.ink }, animation: 'slide_from_right' }}>
+      <Stack.Screen name="(tabs)" options={{ animation: 'none' }} />
     </Stack>
   );
 }

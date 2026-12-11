@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import {
-  View, Text, TextInput, TouchableOpacity, ScrollView, ActivityIndicator, StyleSheet, Linking, Alert,
+  View, Text, TextInput, TouchableOpacity, ScrollView, ActivityIndicator, StyleSheet, Linking,
 } from 'react-native';
+import { showDialog } from '../../../components/AppDialog';
 import firestore from '@react-native-firebase/firestore';
 import { Phone } from 'lucide-react-native';
 import { typography, spacing, radii } from '@pc/tokens';
@@ -78,10 +79,10 @@ export default function ApprovalsScreen() {
       setApprovingId(null);
       // Optimistic — the pending signup is approved (or queued) either way.
       setApprovals(prev => prev.filter(x => x.id !== a.id));
-      if (res.data?.warnings?.length) Alert.alert('Approved with warnings', res.data.warnings.join('\n'));
-      else if (res.queued) Alert.alert('Saved offline', 'This approval will sync when you are back online.');
+      if (res.data?.warnings?.length) showDialog('Approved with warnings', res.data.warnings.join('\n'));
+      else if (res.queued) showDialog('Saved offline', 'This approval will sync when you are back online.');
     } catch (err) {
-      Alert.alert('Could not approve', err instanceof Error ? err.message : 'Please try again.');
+      showDialog('Could not approve', err instanceof Error ? err.message : 'Please try again.');
     } finally {
       setSaving(false);
     }
@@ -96,7 +97,7 @@ export default function ApprovalsScreen() {
       });
       setRejectingId(null);
     } catch (err) {
-      Alert.alert('Could not reject', err instanceof Error ? err.message : 'Please try again.');
+      showDialog('Could not reject', err instanceof Error ? err.message : 'Please try again.');
     } finally {
       setSaving(false);
     }

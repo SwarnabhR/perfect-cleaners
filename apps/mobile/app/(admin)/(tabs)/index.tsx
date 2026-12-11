@@ -4,21 +4,29 @@ import { useRouter } from 'expo-router';
 import firestore from '@react-native-firebase/firestore';
 import { typography, spacing, radii } from '@pc/tokens';
 import AdminScreen from '../../../components/AdminScreen';
+import CreateSessionSheet from '../../../components/admin/CreateSessionSheet';
+import { Btn } from '../../../components/admin/kit';
 import { useThemeColors } from '../../../theme';
 import {
   BUCKET_LABELS, dateLabel, dayBucket, firstSlot, formatClock, toDate,
   type DayBucket, type LiveSession,
 } from '../../../lib/sessions';
 
-const BUCKET_ORDER: DayBucket[] = ['overdue', 'today', 'tomorrow', 'later'];
+// 'recent' = finished (done/missed) sessions from the last two weeks — the web schedule's history.
+type Group = DayBucket | 'recent';
+const BUCKET_ORDER: Group[] = ['overdue', 'today', 'tomorrow', 'later', 'recent'];
+const GROUP_LABELS: Record<Group, string> = { ...BUCKET_LABELS, recent: 'LAST 14 DAYS · FINISHED' };
+const HISTORY_DAYS = 14;
 
 export default function ScheduleScreen() {
   const c = useThemeColors();
   const router = useRouter();
   const [open, setOpen] = useState<LiveSession[]>([]);
-  const [todays, setTodays] = useState<LiveSession[]>([]);
+  const [dated, setDated] = useState<LiveSession[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [showRecent, setShowRecent] = useState(false);
 
   // Not-yet-done sessions (including overdue ones that never started).
   useEffect(() => {
@@ -32,30 +40,35 @@ export default function ScheduleScreen() {
     );
   }, []);
 
-  // Every session dated today, so towers that finished (done/missed) still show.
+  // Every session dated in the last two weeks through today, so towers that
+  // finished (done/missed) still show — today's inline, older ones as history.
   useEffect(() => {
     const start = new Date(); start.setHours(0, 0, 0, 0);
+    const from = new Date(start); from.setDate(from.getDate() - HISTORY_DAYS);
     const end = new Date(start); end.setDate(end.getDate() + 1);
     return firestore().collection('cleaningSessions')
-      .where('scheduledDate', '>=', start).where('scheduledDate', '<', end)
+      .where('scheduledDate', '>=', from).where('scheduledDate', '<', end)
       .onSnapshot(
-        snap => setTodays(snap.docs.map(d => ({ id: d.id, ...d.data() }) as LiveSession)),
+        snap => setDated(snap.docs.map(d => ({ id: d.id, ...d.data() }) as LiveSession)),
         err => setError(err.message),
       );
   }, []);
 
   const buckets = useMemo(() => {
     const byId = new Map<string, LiveSession>();
-    [...open, ...todays].forEach(s => byId.set(s.id, s));
+    [...open, ...dated].forEach(s => byId.set(s.id, s));
     const now = new Date();
-    const out: Record<DayBucket, LiveSession[]> = { overdue: [], today: [], tomorrow: [], later: [] };
-    byId.forEach(s => out[dayBucket(toDate(s.scheduledDate), now)].push(s));
+    const out: Record<Group, LiveSession[]> = { overdue: [], today: [], tomorrow: [], later: [], recent: [] };
+    byId.forEach(s => {
+      const b = dayBucket(toDate(s.scheduledDate), now);
+      out[b === 'overdue' && (s.status === 'done' || s.status === 'missed') ? 'recent' : b].push(s);
+    });
     BUCKET_ORDER.forEach(b => out[b].sort((x, y) =>
-      toDate(x.scheduledDate).getTime() - toDate(y.scheduledDate).getTime()
+      (b === 'recent' ? -1 : 1) * (toDate(x.scheduledDate).getTime() - toDate(y.scheduledDate).getTime())
       || (firstSlot(x) ?? 99) - (firstSlot(y) ?? 99)
       || `${x.societyName}${x.tower}`.localeCompare(`${y.societyName}${y.tower}`)));
     return out;
-  }, [open, todays]);
+  }, [open, dated]);
 
   const todayList = buckets.today;
   const todayTotal = todayList.reduce((n, s) => n + (s.totalCars ?? 0), 0);
@@ -81,10 +94,20 @@ export default function ScheduleScreen() {
             <Text style={[s.mono, { color: c.fg3 }]}>{todayList.length} TOWER SESSION{todayList.length === 1 ? '' : 'S'}</Text>
           </View>
 
-          {BUCKET_ORDER.map(bucket => buckets[bucket].length === 0 ? null : (
+          <View style={{ flexDirection: 'row', gap: 10 }}>
+            <Btn variant="ghost" label="Live board" onPress={() => router.push('/(admin)/live')} />
+            <Btn variant="ghost" label="New session" onPress={() => setCreating(true)} />
+          </View>
+          {buckets.recent.length ? (
+            <View style={{ flexDirection: 'row' }}>
+              <Btn variant="ghost" label={showRecent ? 'Hide finished' : `Finished, last ${HISTORY_DAYS} days · ${buckets.recent.length}`} onPress={() => setShowRecent(v => !v)} />
+            </View>
+          ) : null}
+
+          {BUCKET_ORDER.map(bucket => buckets[bucket].length === 0 || (bucket === 'recent' && !showRecent) ? null : (
             <View key={bucket} style={{ gap: spacing[3] }}>
               <Text style={[s.mono, { color: bucket === 'overdue' ? c.danger : c.fg3, marginTop: spacing[2] }]}>
-                {BUCKET_LABELS[bucket]} · {buckets[bucket].length}
+                {GROUP_LABELS[bucket]} · {buckets[bucket].length}
               </Text>
               {buckets[bucket].map(sess => {
                 const slot = firstSlot(sess);
@@ -119,11 +142,12 @@ export default function ScheduleScreen() {
             </View>
           ))}
 
-          {!error && Object.values(buckets).every(b => b.length === 0) ? (
+          {!error && BUCKET_ORDER.every(b => b === 'recent' || buckets[b].length === 0) ? (
             <Text style={[s.note, { color: c.fg3 }]}>No cleaning sessions scheduled.</Text>
           ) : null}
         </ScrollView>
       )}
+      <CreateSessionSheet visible={creating} onClose={() => setCreating(false)} />
     </AdminScreen>
   );
 }

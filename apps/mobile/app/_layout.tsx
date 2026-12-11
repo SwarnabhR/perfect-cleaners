@@ -9,6 +9,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { ThemeProvider, useTheme } from '../theme';
 import { I18nProvider } from '../i18n';
 import { ConnectivityProvider } from '../lib/connectivity';
+import { DialogHost } from '../components/AppDialog';
 import { InterTight_300Light } from '@expo-google-fonts/inter-tight/300Light';
 import { InterTight_400Regular } from '@expo-google-fonts/inter-tight/400Regular';
 import { InterTight_500Medium } from '@expo-google-fonts/inter-tight/500Medium';
@@ -53,8 +54,10 @@ function AppShell() {
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: c.ink }}>
       <SafeAreaProvider>
         <ConnectivityProvider>
-          <StatusBar style="light" />
+          {/* The app is light-only (see theme/index.tsx), so status-bar icons must be dark. */}
+          <StatusBar style="dark" />
           <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: c.ink } }} />
+          <DialogHost />
         </ConnectivityProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>

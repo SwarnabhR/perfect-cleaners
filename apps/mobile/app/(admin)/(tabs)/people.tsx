@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  View, Text, TextInput, TouchableOpacity, FlatList, ActivityIndicator, StyleSheet, Linking, RefreshControl, Alert,
+  View, Text, TextInput, TouchableOpacity, FlatList, ActivityIndicator, StyleSheet, Linking, RefreshControl,
 } from 'react-native';
+import { showDialog } from '../../../components/AppDialog';
 import firestore from '@react-native-firebase/firestore';
 import { Phone, Car, Bike, Plus, Trash2 } from 'lucide-react-native';
 import { typography, spacing, radii } from '@pc/tokens';
@@ -11,6 +12,10 @@ import { formatClock } from '../../../lib/sessions';
 import { postOrQueue } from '../../../lib/outbox';
 import { useConnectivity } from '../../../lib/connectivity';
 import { getCachedDocs } from '../../../lib/cache';
+import { useRouter } from 'expo-router';
+import {
+  AddResidentSheet, ResidentPlanSheet, ResidentScheduleSheet, confirmRemoveResident, type ResidentRecord,
+} from '../../../components/admin/ResidentSheets';
 
 type Segment = 'customers' | 'workers';
 type StatusFilter = 'active' | 'pending' | 'paused' | 'inactive';
@@ -22,14 +27,7 @@ const TIER_OPTIONS: Tier[] = ['normal', 'premium', 'ultra'];
 
 interface CarRow { plate: string; make: string; model: string; category: 'car' | 'two-wheeler' }
 
-interface Resident {
-  id: string; customerName?: string; customerPhone?: string;
-  societyId?: string; societyName?: string; tower?: string;
-  unitNumber?: string; parkingNumber?: string; parkingLevel?: string;
-  cars?: { plate: string; make: string; model: string; category?: string }[];
-  preferredCleaningTime?: number; preferredCleaningDays?: number[];
-  status?: string; paymentStatus?: string; monthlyFee?: number; tier?: string;
-}
+type Resident = ResidentRecord;
 interface WorkerRow {
   id: string; name?: string; phone?: string; isOnline?: boolean; rating?: number; totalJobs?: number;
   carsCompletedToday?: number; assignedSocietyIds?: string[]; assignedSocietyNames?: string[]; assignedSocietyName?: string;
@@ -62,6 +60,12 @@ export default function PeopleScreen() {
   const [tierPricing, setTierPricing] = useState<{ normal: number; premium: number; ultra: number } | null>(null);
   const [twoWheelerFee, setTwoWheelerFee] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [scheduleFor, setScheduleFor] = useState<Resident | null>(null);
+  const [planFor, setPlanFor] = useState<Resident | null>(null);
+  const router = useRouter();
+  const patchResident = (id: string, patch: Partial<Resident>) =>
+    setResidents(prev => prev.map(x => (x.id === id ? { ...x, ...patch } : x)));
 
   // Residents can run to thousands of docs, so they are fetched once per status
   // (pull to refresh) rather than held open as a live listener. getCachedDocs
@@ -165,9 +169,9 @@ export default function PeopleScreen() {
         tier:          tierPricing ? form.tier : x.tier,
       } : x));
       setEditingId(null);
-      if (res.queued) Alert.alert('Saved offline', 'This change will sync when you are back online.');
+      if (res.queued) showDialog('Saved offline', 'This change will sync when you are back online.');
     } catch (err) {
-      Alert.alert('Could not save', err instanceof Error ? err.message : 'Please try again.');
+      showDialog('Could not save', err instanceof Error ? err.message : 'Please try again.');
     } finally {
       setSaving(false);
     }
@@ -175,7 +179,7 @@ export default function PeopleScreen() {
 
   function togglePause(r: Resident) {
     const next = r.status === 'active' ? 'paused' : 'active';
-    Alert.alert(
+    showDialog(
       next === 'paused' ? 'Pause customer' : 'Reactivate customer',
       next === 'paused'
         ? `Pause ${r.customerName ?? 'this customer'}? Cleanings already scheduled are not removed.`
@@ -191,9 +195,9 @@ export default function PeopleScreen() {
               setResidents(prev => prev
                 .map(x => (x.id === r.id ? { ...x, status: next } : x))
                 .filter(x => (next === status ? true : x.id !== r.id)));
-              if (res.queued) Alert.alert('Saved offline', 'This change will sync when you are back online.');
+              if (res.queued) showDialog('Saved offline', 'This change will sync when you are back online.');
             } catch (err) {
-              Alert.alert('Could not update', err instanceof Error ? err.message : 'Please try again.');
+              showDialog('Could not update', err instanceof Error ? err.message : 'Please try again.');
             }
           },
         },
@@ -245,6 +249,17 @@ export default function PeopleScreen() {
         autoCapitalize="none"
         autoCorrect={false}
       />
+      <View style={s.actions}>
+        {segment === 'customers' ? (
+          <TouchableOpacity style={[s.btnGhost, { borderColor: c.lineStrong }]} onPress={() => setAdding(true)}>
+            <Text style={[s.btnText, { color: c.fg }]}>+ ADD RESIDENT</Text>
+          </TouchableOpacity>
+        ) : (
+          <TouchableOpacity style={[s.btnGhost, { borderColor: c.lineStrong }]} onPress={() => router.push('/(admin)/workers')}>
+            <Text style={[s.btnText, { color: c.fg }]}>MANAGE WORKERS</Text>
+          </TouchableOpacity>
+        )}
+      </View>
       {segment === 'customers' ? (
         <Text style={[s.mono, { color: c.fg3 }]}>
           {shownResidents.length} SHOWN{residents.length >= LIMIT ? ` · FIRST ${LIMIT} ONLY, USE SEARCH` : ''}
@@ -421,6 +436,21 @@ export default function PeopleScreen() {
                         </View>
                       </View>
                     ) : (
+                      <>
+                      <View style={s.actions}>
+                        <TouchableOpacity style={[s.btnGhost, { borderColor: c.lineStrong }]} onPress={() => setScheduleFor(r)}>
+                          <Text style={[s.btnText, { color: c.fg2 }]}>SCHEDULE</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity style={[s.btnGhost, { borderColor: c.lineStrong }]} onPress={() => setPlanFor(r)}>
+                          <Text style={[s.btnText, { color: c.fg2 }]}>PLAN</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[s.btnGhost, { borderColor: c.danger }]}
+                          onPress={() => confirmRemoveResident(r, () => { setResidents(prev => prev.filter(x => x.id !== r.id)); setOpenId(null); })}
+                        >
+                          <Text style={[s.btnText, { color: c.danger }]}>REMOVE</Text>
+                        </TouchableOpacity>
+                      </View>
                       <View style={s.actions}>
                         {r.status === 'active' || r.status === 'paused' ? (
                           <TouchableOpacity style={[s.btnGhost, { borderColor: c.lineStrong }]} onPress={() => togglePause(r)}>
@@ -433,6 +463,7 @@ export default function PeopleScreen() {
                           <Text style={[s.btnText, { color: c.ink }]}>EDIT DETAILS</Text>
                         </TouchableOpacity>
                       </View>
+                      </>
                     )}
                   </View>
                 ) : null}
@@ -451,7 +482,11 @@ export default function PeopleScreen() {
           renderItem={({ item: w }) => {
             const societies = w.assignedSocietyNames?.length ? w.assignedSocietyNames : w.assignedSocietyName ? [w.assignedSocietyName] : [];
             return (
-              <View style={[s.card, { backgroundColor: c.card, borderColor: c.line }]}>
+              <TouchableOpacity
+                activeOpacity={0.8}
+                onPress={() => router.push({ pathname: '/(admin)/workers', params: { id: w.id } })}
+                style={[s.card, { backgroundColor: c.card, borderColor: c.line }]}
+              >
                 <View style={s.rowBetween}>
                   <View style={s.nameRow}>
                     <View style={[s.dot, { backgroundColor: w.isOnline ? c.success : c.fg4 }]} />
@@ -466,11 +501,14 @@ export default function PeopleScreen() {
                 <Text style={[s.mono, { color: c.fg3 }]}>
                   {w.carsCompletedToday ?? 0} CARS TODAY · {w.totalJobs ?? 0} JOBS · {typeof w.rating === 'number' ? `${w.rating.toFixed(1)}★` : 'NO RATING'}
                 </Text>
-              </View>
+              </TouchableOpacity>
             );
           }}
         />
       )}
+      <AddResidentSheet visible={adding} onClose={() => setAdding(false)} onSaved={() => { if (status === 'active') loadResidents('active'); }} />
+      <ResidentScheduleSheet record={scheduleFor} onClose={() => setScheduleFor(null)} onChanged={p => scheduleFor && patchResident(scheduleFor.id, p)} />
+      <ResidentPlanSheet record={planFor} onClose={() => setPlanFor(null)} onChanged={p => planFor && patchResident(planFor.id, p)} />
     </AdminScreen>
   );
 }

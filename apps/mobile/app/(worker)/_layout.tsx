@@ -10,11 +10,10 @@ export default function WorkerStackLayout() {
 
   useEffect(() => {
     AsyncStorage.getItem('@pc/role').then(role => {
-      if (role !== 'worker') {
-        router.replace('/(customer)/(tabs)');
-      } else {
-        setChecked(true);
-      }
+      // Not (or no longer) cached as a worker: re-run role resolution at the
+      // root instead of guessing — it reads workers/{uid} and routes correctly.
+      if (role !== 'worker') router.replace('/');
+      else setChecked(true);
     });
   }, [router]);
 

@@ -81,7 +81,7 @@ export default function CustomerHome() {
     async function load(uid: string) {
       try {
         const snap = await firestore().collection('customers').doc(uid).get();
-        if (cancelled || !snap.exists) return;
+        if (cancelled || !snap.exists()) return;
 
         const data = snap.data() as any;
         if (data.societyId && data.unitNumber) {

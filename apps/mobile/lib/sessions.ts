@@ -1,4 +1,21 @@
+import { useEffect, useState } from 'react';
+import { AppState } from 'react-native';
 import type { CleaningSession } from '@pc/firebase';
+
+/**
+ * The current time, refreshed every few minutes and whenever the app returns
+ * to the foreground — so "today" rolls over for a worker who leaves the app
+ * open overnight, instead of staying frozen at the moment the screen mounted.
+ */
+export function useNowTick(intervalMs = 5 * 60_000): Date {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), intervalMs);
+    const sub = AppState.addEventListener('change', s => { if (s === 'active') setNow(new Date()); });
+    return () => { clearInterval(id); sub.remove(); };
+  }, [intervalMs]);
+  return now;
+}
 
 export type LiveSession = CleaningSession & { id: string };
 export type DayBucket = 'overdue' | 'today' | 'tomorrow' | 'later';
@@ -30,7 +47,8 @@ export function dayBucket(scheduled: Date, now = new Date()): DayBucket {
 
 export function formatClock(h: number): string {
   const hour = Math.floor(h);
-  const mins = h % 1 ? '30' : '00';
+  // Slots include quarter hours (5.75 = 5:45 AM), not only :00 / :30.
+  const mins = String(Math.round((h % 1) * 60)).padStart(2, '0');
   return `${hour % 12 || 12}:${mins} ${hour >= 12 ? 'PM' : 'AM'}`;
 }
 

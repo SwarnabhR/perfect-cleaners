@@ -1,22 +1,32 @@
 import { useState } from 'react';
-import { View } from 'react-native';
+import { View, Text, type ColorValue } from 'react-native';
 import { Tabs } from 'expo-router';
 import { Briefcase, User } from 'lucide-react-native';
-import { layout } from '@pc/tokens';
+import { layout, typography } from '@pc/tokens';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useTheme } from '../../../theme';
 import { useFCM } from '../../../hooks/useFCM';
 import InAppBanner from '../../../components/InAppBanner';
+import { sun } from '../../../theme/worker';
+
+type IconType = typeof Briefcase;
+
+// Labelled tabs (EN + हिंदी): an icon alone is guesswork for a new worker.
+function TabIcon({ Icon, color, focused, en, hi }: { Icon: IconType; color: ColorValue; focused: boolean; en: string; hi: string }) {
+  return (
+    <View style={{ alignItems: 'center', gap: 2, minWidth: 96 }}>
+      <Icon size={24} color={color} strokeWidth={focused ? 2.25 : 1.75} />
+      <Text style={{ fontFamily: focused ? typography.sansBold : typography.sansMedium, fontSize: 13, color }}>{en}</Text>
+      <Text style={{ fontFamily: typography.sans, fontSize: 11, color }}>{hi}</Text>
+    </View>
+  );
+}
 
 export default function WorkerTabsLayout() {
   const insets = useSafeAreaInsets();
-  const { colors: c } = useTheme();
 
   const [banner, setBanner] = useState<{ title: string; body: string } | null>(null);
 
   useFCM('workers', (title, body) => setBanner({ title, body }));
-
-  const tabBarBg = c.inkScrim;
 
   return (
     <View style={{ flex: 1 }}>
@@ -25,30 +35,24 @@ export default function WorkerTabsLayout() {
           headerShown: false,
           tabBarShowLabel: false,
           tabBarStyle: {
-            backgroundColor: tabBarBg,
-            borderTopColor: c.line,
+            backgroundColor: sun.card,
+            borderTopColor: sun.hairline,
             borderTopWidth: 1,
-            height: layout.bottomTab + Math.max(insets.bottom - 6, 0),
+            height: layout.bottomTab + 8 + Math.max(insets.bottom - 6, 0),
             paddingBottom: Math.max(insets.bottom, 10),
             paddingTop: 10,
           },
-          tabBarActiveTintColor: c.fg,
-          tabBarInactiveTintColor: c.fg3,
+          tabBarActiveTintColor: sun.sage,
+          tabBarInactiveTintColor: sun.textSec,
         }}
       >
         <Tabs.Screen name="index"
-          options={{ title: 'Jobs', tabBarIcon: ({ color, size, focused }) => (
-            <View style={{ alignItems: 'center', gap: 6 }}>
-              <Briefcase size={size} color={color} strokeWidth={1.5} />
-              <View style={{ width: 4, height: 4, borderRadius: 999, backgroundColor: c.fg, opacity: focused ? 1 : 0 }} />
-            </View>
+          options={{ title: 'Jobs', tabBarAccessibilityLabel: 'Jobs', tabBarIcon: ({ color, focused }) => (
+            <TabIcon Icon={Briefcase} color={color} focused={focused} en="Jobs" hi="काम" />
           )}} />
         <Tabs.Screen name="profile"
-          options={{ title: 'Profile', tabBarIcon: ({ color, size, focused }) => (
-            <View style={{ alignItems: 'center', gap: 6 }}>
-              <User size={size} color={color} strokeWidth={1.5} />
-              <View style={{ width: 4, height: 4, borderRadius: 999, backgroundColor: c.fg, opacity: focused ? 1 : 0 }} />
-            </View>
+          options={{ title: 'Profile', tabBarAccessibilityLabel: 'Profile', tabBarIcon: ({ color, focused }) => (
+            <TabIcon Icon={User} color={color} focused={focused} en="Profile" hi="प्रोफ़ाइल" />
           )}} />
       </Tabs>
 

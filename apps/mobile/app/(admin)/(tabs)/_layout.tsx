@@ -1,6 +1,6 @@
 import { View, type ColorValue } from 'react-native';
 import { Tabs } from 'expo-router';
-import { CalendarDays, UserCheck, Receipt, Users } from 'lucide-react-native';
+import { CalendarDays, UserCheck, Receipt, Users, LayoutGrid } from 'lucide-react-native';
 import { layout } from '@pc/tokens';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../../theme';
@@ -47,6 +47,7 @@ export default function AdminTabsLayout() {
       <Tabs.Screen name="approvals" options={{ title: 'Approvals', ...tab(UserCheck) }} />
       <Tabs.Screen name="billing"   options={{ title: 'Billing',   ...tab(Receipt) }} />
       <Tabs.Screen name="people"    options={{ title: 'People',    ...tab(Users) }} />
+      <Tabs.Screen name="more"      options={{ title: 'More',      ...tab(LayoutGrid) }} />
     </Tabs>
   );
 }

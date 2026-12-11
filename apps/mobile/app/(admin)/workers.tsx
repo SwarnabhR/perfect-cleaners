@@ -1,0 +1,245 @@
+import { useEffect, useMemo, useState } from 'react';
+import { FlatList, View, ActivityIndicator, TouchableOpacity } from 'react-native';
+import { useLocalSearchParams } from 'expo-router';
+import auth from '@react-native-firebase/auth';
+import firestore from '@react-native-firebase/firestore';
+import { Plus } from 'lucide-react-native';
+import { spacing } from '@pc/tokens';
+import AdminScreen from '../../components/AdminScreen';
+import { showDialog } from '../../components/AppDialog';
+import {
+  Btn, CallBtn, Card, Chip, Chips, Field, KV, Meta, Mono, Note, Row, SearchBox, Sheet, Stat, StatGrid, Title, listStyle,
+} from '../../components/admin/kit';
+import { useThemeColors } from '../../theme';
+import { adminPost } from '../../lib/webApi';
+import { toDate } from '../../lib/sessions';
+
+interface WorkerRow {
+  id: string; name?: string; phone?: string; isOnline?: boolean; activeBookingId?: string | null;
+  rating?: number; totalJobs?: number; carsCompletedToday?: number; createdAt?: unknown;
+  assignedSocietyIds?: string[]; assignedSocietyNames?: string[]; assignedSocietyId?: string | null; assignedSocietyName?: string | null;
+}
+interface SocietyLite { id: string; name: string }
+type StatusFilter = 'All' | 'Available' | 'On job' | 'Off today';
+
+const statusOf = (w: WorkerRow): StatusFilter => (!w.isOnline ? 'Off today' : w.activeBookingId ? 'On job' : 'Available');
+const assignedIds = (w: WorkerRow) => w.assignedSocietyIds?.length ? w.assignedSocietyIds : w.assignedSocietyId ? [w.assignedSocietyId] : [];
+const assignedNames = (w: WorkerRow) => w.assignedSocietyNames?.length ? w.assignedSocietyNames : w.assignedSocietyName ? [w.assignedSocietyName] : [];
+
+export default function WorkersScreen() {
+  const c = useThemeColors();
+  const params = useLocalSearchParams<{ id?: string }>();
+  const [workers, setWorkers] = useState<WorkerRow[]>([]);
+  const [societies, setSocieties] = useState<SocietyLite[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState<StatusFilter>('All');
+  const [selectedId, setSelectedId] = useState<string | null>(params.id ?? null);
+  const [formOpen, setFormOpen] = useState<'add' | 'edit' | null>(null);
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [picked, setPicked] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => firestore().collection('workers').orderBy('createdAt', 'desc').onSnapshot(
+    snap => { setWorkers(snap.docs.map(d => ({ id: d.id, ...d.data() }) as WorkerRow)); setLoading(false); setError(''); },
+    err => { setError((err as Error & { code?: string }).code === 'firestore/permission-denied' ? 'Permission denied. This account may not have admin access.' : err.message); setLoading(false); },
+  ), []);
+
+  useEffect(() => firestore().collection('societies').where('isActive', '==', true).onSnapshot(
+    snap => setSocieties(snap.docs.map(d => ({ id: d.id, name: String(d.data().name ?? '') })).sort((a, b) => a.name.localeCompare(b.name))),
+    () => {},
+  ), []);
+
+  const selected = workers.find(w => w.id === selectedId) ?? null;
+  useEffect(() => { if (selected) setPicked(assignedIds(selected)); }, [selected?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const q = search.trim().toLowerCase();
+  const shown = useMemo(() => workers.filter(w =>
+    (!q || (w.name ?? '').toLowerCase().includes(q) || (w.phone ?? '').includes(q))
+    && (filter === 'All' || statusOf(w) === filter)), [workers, q, filter]);
+
+  const online = workers.filter(w => w.isOnline).length;
+  const avg = workers.length ? (workers.reduce((n, w) => n + (w.rating ?? 0), 0) / workers.length).toFixed(1) : '—';
+
+  function openAdd() { setName(''); setPhone(''); setFormOpen('add'); }
+  function openEdit(w: WorkerRow) { setName(w.name ?? ''); setPhone((w.phone ?? '').replace(/\D/g, '').slice(-10)); setFormOpen('edit'); }
+
+  async function saveForm() {
+    if (!name.trim()) { showDialog('Name required', 'Enter the worker\'s name.'); return; }
+    // Indian mobiles are 10 digits starting 6–9; Firebase Auth rejects anything else.
+    if (!/^[6-9]\d{9}$/.test(phone)) { showDialog('Check phone', 'Enter a 10-digit mobile number starting with 6, 7, 8 or 9.'); return; }
+    setBusy(true);
+    try {
+      if (formOpen === 'edit' && selected) {
+        await firestore().collection('workers').doc(selected.id).update({ name: name.trim(), phone: `+91${phone}` });
+      } else {
+        // Creates (or finds) the phone-auth user and the workers doc server-side.
+        const idToken = await auth().currentUser?.getIdToken();
+        await adminPost('/api/admin/create-worker', { name: name.trim(), phone, idToken });
+      }
+      setFormOpen(null);
+    } catch (err) {
+      showDialog('Could not save worker', err instanceof Error ? err.message : 'Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveAssignments(w: WorkerRow) {
+    setBusy(true);
+    const chosen = societies.filter(s => picked.includes(s.id));
+    try {
+      await firestore().collection('workers').doc(w.id).update({
+        assignedSocietyIds: chosen.map(s => s.id),
+        assignedSocietyNames: chosen.map(s => s.name),
+        // Clear the legacy singular fields so old readers don't show stale data.
+        assignedSocietyId: null,
+        assignedSocietyName: null,
+      });
+      showDialog('Saved', `${w.name ?? 'Worker'} now covers ${chosen.length} societ${chosen.length === 1 ? 'y' : 'ies'}.`);
+    } catch (err) {
+      showDialog('Could not save', err instanceof Error ? err.message : 'Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function remove(w: WorkerRow) {
+    showDialog('Remove worker', `Remove ${w.name ?? 'this worker'}? They will no longer be able to sign in to the worker app.`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Remove', style: 'destructive', onPress: async () => {
+          try {
+            await firestore().collection('workers').doc(w.id).delete();
+            setSelectedId(null);
+          } catch (err) {
+            showDialog('Could not remove', err instanceof Error ? err.message : 'Please try again.');
+          }
+        },
+      },
+    ]);
+  }
+
+  const assignDirty = selected
+    ? picked.length !== assignedIds(selected).length || picked.some(id => !assignedIds(selected).includes(id))
+    : false;
+
+  return (
+    <AdminScreen
+      back
+      eyebrow="[TEAM]"
+      title="Workers"
+      right={
+        <TouchableOpacity onPress={openAdd} style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }} accessibilityLabel="Add worker">
+          <Plus size={22} color={c.fg} strokeWidth={1.5} />
+        </TouchableOpacity>
+      }
+    >
+      {loading ? <ActivityIndicator style={{ marginTop: spacing[8] }} color={c.fg3} /> : (
+        <FlatList
+          data={shown}
+          keyExtractor={w => w.id}
+          contentContainerStyle={listStyle}
+          keyboardShouldPersistTaps="handled"
+          ListHeaderComponent={
+            <View style={{ gap: spacing[3] }}>
+              <StatGrid>
+                <Stat label="WORKERS" value={String(workers.length)} />
+                <Stat label="ON DUTY" value={String(online)} />
+                <Stat label="AVG RATING" value={avg} />
+              </StatGrid>
+              <SearchBox value={search} onChangeText={setSearch} placeholder="Search name or phone" />
+              <Chips>
+                {(['All', 'Available', 'On job', 'Off today'] as StatusFilter[]).map(f => <Chip key={f} label={f} active={filter === f} onPress={() => setFilter(f)} />)}
+              </Chips>
+              {error ? <Note danger>{error}</Note> : null}
+            </View>
+          }
+          ListEmptyComponent={<Note>No workers found.</Note>}
+          renderItem={({ item: w }) => {
+            const st = statusOf(w);
+            const names = assignedNames(w);
+            return (
+              <Card onPress={() => setSelectedId(w.id)}>
+                <Row>
+                  <Title>{w.name || '—'}</Title>
+                  <CallBtn phone={w.phone} name={w.name} />
+                </Row>
+                <Mono color={st === 'Available' ? c.success : st === 'On job' ? c.warning : c.fg3}>{st.toUpperCase()}</Mono>
+                <Meta>{names.length ? names.join(', ') : 'No society assigned'}</Meta>
+                <Mono>{w.carsCompletedToday ?? 0} CARS TODAY · {w.totalJobs ?? 0} JOBS · {typeof w.rating === 'number' ? `${w.rating.toFixed(1)}★` : 'NO RATING'}</Mono>
+              </Card>
+            );
+          }}
+        />
+      )}
+
+      <Sheet
+        visible={Boolean(selected) && formOpen === null}
+        title={selected?.name ?? 'Worker'}
+        onClose={() => setSelectedId(null)}
+        footer={selected ? (
+          <>
+            <Btn variant="danger" label="Remove" onPress={() => remove(selected)} />
+            <Btn variant="ghost" label="Edit" onPress={() => openEdit(selected)} />
+            <Btn label="Save societies" onPress={() => saveAssignments(selected)} disabled={!assignDirty} busy={busy} flex={1.4} />
+          </>
+        ) : null}
+      >
+        {selected ? (
+          <>
+            <Row>
+              <Meta color={c.fg}>{selected.phone ?? 'No phone'}</Meta>
+              <CallBtn phone={selected.phone} name={selected.name} />
+            </Row>
+            <StatGrid>
+              <Stat label="JOBS DONE" value={String(selected.totalJobs ?? 0)} />
+              <Stat label="CARS TODAY" value={String(selected.carsCompletedToday ?? 0)} />
+            </StatGrid>
+            <KV label="Rating" value={typeof selected.rating === 'number' ? `${selected.rating.toFixed(1)} / 5` : '—'} />
+            <KV label="Joined" value={selected.createdAt ? toDate(selected.createdAt).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }) : '—'} />
+            <Mono>ASSIGNED SOCIETIES</Mono>
+            {societies.length === 0 ? <Meta>No active societies yet.</Meta> : (
+              <Chips>
+                {societies.map(s => (
+                  <Chip
+                    key={s.id}
+                    label={s.name}
+                    active={picked.includes(s.id)}
+                    onPress={() => setPicked(p => p.includes(s.id) ? p.filter(x => x !== s.id) : [...p, s.id])}
+                  />
+                ))}
+              </Chips>
+            )}
+            <Meta>Per-tower rosters (who gets each tower's sessions) are set under Societies.</Meta>
+          </>
+        ) : null}
+      </Sheet>
+
+      <Sheet
+        visible={formOpen !== null}
+        title={formOpen === 'edit' ? 'Edit worker' : 'Add worker'}
+        onClose={() => setFormOpen(null)}
+        footer={
+          <>
+            <Btn variant="ghost" label="Cancel" onPress={() => setFormOpen(null)} />
+            <Btn label={formOpen === 'edit' ? 'Save changes' : 'Add worker'} onPress={saveForm} busy={busy} flex={1.4} />
+          </>
+        }
+      >
+        <Field label="FULL NAME" value={name} onChangeText={setName} placeholder="Ravi Kumar" autoFocus />
+        <Field
+          label="MOBILE NUMBER (+91)"
+          value={phone}
+          onChangeText={t => setPhone(t.replace(/\D/g, '').slice(0, 10))}
+          placeholder="98765 43210"
+          keyboardType="number-pad"
+          maxLength={10}
+        />
+        {formOpen === 'add' ? <Meta>The worker signs in to this app with this number and an SMS code.</Meta> : null}
+      </Sheet>
+    </AdminScreen>
+  );
+}

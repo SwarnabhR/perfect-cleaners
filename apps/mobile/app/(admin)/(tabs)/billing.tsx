@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  View, Text, TextInput, TouchableOpacity, FlatList, ActivityIndicator, StyleSheet, Alert, Linking,
+  View, Text, TextInput, TouchableOpacity, FlatList, ActivityIndicator, StyleSheet, Linking,
 } from 'react-native';
+import { showDialog } from '../../../components/AppDialog';
 import firestore from '@react-native-firebase/firestore';
 import { Phone } from 'lucide-react-native';
 import { typography, spacing, radii } from '@pc/tokens';
@@ -65,7 +66,7 @@ export default function BillingScreen() {
         setPayments(snap.docs.map(d => ({ id: d.id, ...d.data() }) as PaymentRow));
       }, fail),
       db.collection('stats').doc('income').onSnapshot(snap => {
-        setTotalIncome(Boolean(snap.exists) ? (snap.data()?.totalIncome ?? 0) : 0);
+        setTotalIncome(snap.exists() ? (snap.data()?.totalIncome ?? 0) : 0);
       }, () => {}),
     ];
     return () => unsubs.forEach(u => u());
@@ -83,7 +84,7 @@ export default function BillingScreen() {
 
   function confirmPaid(key: string, name: string, amount: number, body: Record<string, unknown>) {
     if (marking) return;
-    Alert.alert('Record payment', `Mark ${inr(amount)} from ${name} as paid? This cannot be undone.`, [
+    showDialog('Record payment', `Mark ${inr(amount)} from ${name} as paid? This cannot be undone.`, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Mark paid',
@@ -95,9 +96,9 @@ export default function BillingScreen() {
             // Optimistic — the due is settled (or queued) either way.
             setSocietyDues(prev => prev.filter(d => d.id !== key));
             setBalances(prev => prev.filter(b => b.id !== key));
-            if (res.queued) Alert.alert('Saved offline', 'This payment will sync when you are back online.');
+            if (res.queued) showDialog('Saved offline', 'This payment will sync when you are back online.');
           } catch (err) {
-            Alert.alert('Could not record payment', err instanceof Error ? err.message : 'Please try again.');
+            showDialog('Could not record payment', err instanceof Error ? err.message : 'Please try again.');
           } finally {
             setMarking(null);
           }

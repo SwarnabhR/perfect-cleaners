@@ -3,19 +3,24 @@ import {
   ScrollView, View, Text, TouchableOpacity,
   StyleSheet, ActivityIndicator,
 } from 'react-native';
+import { showDialog } from '../../../components/AppDialog';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Building2 } from 'lucide-react-native';
+import { Building2, ChevronRight } from 'lucide-react-native';
 import auth from '@react-native-firebase/auth';
 import firestore from '@react-native-firebase/firestore';
 import type { Worker } from '@pc/firebase';
 import { getAssignedSocieties, resolveTowerGroups } from '@pc/firebase/src/worker';
 import type { TowerGroupSummary } from '@pc/firebase';
 import { typography, spacing, radii } from '@pc/tokens';
-import { useThemeColors } from '../../../theme';
-import { useSharedStyles } from '../../../theme/sharedStyles';
-import { Group, Row } from '../../../components/RowGroup';
 import OfflineStrip from '../../../components/OfflineStrip';
+import { dayBucket, toDate, useNowTick } from '../../../lib/sessions';
+import { useConnectivity } from '../../../lib/connectivity';
+import { sun, say } from '../../../theme/worker';
+
+// A missed day only counts as work left while its session is still open; the
+// cleanup cron (or an admin) closes sessions as 'missed' / 'done'.
+const OPEN_STATUSES = new Set(['scheduled', 'inprogress']);
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -25,22 +30,9 @@ interface SessionSummary {
   societyName: string;
   tower: string;
   scheduledDate: Date;
+  status: string;
   totalCars: number;
   completedCars: number;
-}
-
-// ─── Helpers ──────────────────────────────────────────────────────────────────
-
-function todayStart(): Date {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  return d;
-}
-
-function isLocalDateMatch(a: Date, b: Date): boolean {
-  return a.getFullYear() === b.getFullYear()
-    && a.getMonth() === b.getMonth()
-    && a.getDate() === b.getDate();
 }
 
 // ─── Main Screen ──────────────────────────────────────────────────────────────
@@ -48,8 +40,6 @@ function isLocalDateMatch(a: Date, b: Date): boolean {
 export default function WorkerHome() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const c      = useThemeColors();
-  const ss     = useSharedStyles();
 
   const [worker,   setWorker]   = useState<(Worker & { id: string }) | null>(null);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
@@ -66,37 +56,32 @@ export default function WorkerHome() {
     });
   }, [uid]);
 
-  // Live cleaning sessions for today where worker is assigned
+  // Every cleaning session this worker is assigned to; bucketed by day below.
   useEffect(() => {
-    if (!uid) return;
-
-    const today = todayStart();
+    if (!uid) { setLoading(false); return; }
 
     return firestore()
       .collection('cleaningSessions')
       .where('workerIds', 'array-contains', uid)
       .onSnapshot(snap => {
-        const todaysSessions: SessionSummary[] = [];
-
+        const all: SessionSummary[] = [];
         snap.docs.forEach(d => {
           const data = d.data() as any;
-          const scheduledDate = data.scheduledDate?.toDate?.() ?? data.scheduledDate;
-          if (!scheduledDate) return;
-          const sessionDate = scheduledDate instanceof Date ? scheduledDate : new Date(scheduledDate);
-          if (!isLocalDateMatch(sessionDate, today)) return;
-
-          todaysSessions.push({
+          if (!data.scheduledDate) return;
+          const sessionDate = toDate(data.scheduledDate);
+          if (Number.isNaN(sessionDate.getTime())) return;
+          all.push({
             id: d.id,
             societyId: data.societyId ?? '',
             societyName: data.societyName ?? '',
             tower: data.tower ?? '',
             scheduledDate: sessionDate,
+            status: data.status ?? 'scheduled',
             totalCars: data.totalCars ?? (data.cars ?? []).length,
             completedCars: data.completedCars ?? 0,
           });
         });
-
-        setSessions(todaysSessions);
+        setSessions(all);
         setLoading(false);
       }, err => {
         console.warn('[WorkerHome] sessions:', err.message);
@@ -104,23 +89,79 @@ export default function WorkerHome() {
       });
   }, [uid]);
 
-  const towerGroups: TowerGroupSummary[] = useMemo(() => resolveTowerGroups(sessions), [sessions]);
+  const now = useNowTick();
+  const { queue } = useConnectivity();
+
+  // Taps made without signal are still in the outbox: count them now so a car
+  // done offline isn't still "left" on this screen until the network returns.
+  const adjusted = useMemo(() => {
+    if (queue.length === 0) return sessions;
+    const delta = new Map<string, { done: number; total: number }>();
+    for (const item of queue) {
+      const m = item.path.match(/^\/api\/session\/([^/]+)$/);
+      if (!m) continue;
+      const id = decodeURIComponent(m[1]);
+      const b = item.body as { action?: string; unavailable?: boolean };
+      const d = delta.get(id) ?? { done: 0, total: 0 };
+      if (b.action === 'clean_car') d.done++;
+      else if (b.action === 'undo_car') d.done--;
+      else if (b.action === 'set_car_unavailable') d.total += b.unavailable ? -1 : 1;
+      delta.set(id, d);
+    }
+    return sessions.map(s => {
+      const d = delta.get(s.id);
+      if (!d) return s;
+      const totalCars = Math.max(0, s.totalCars + d.total);
+      return { ...s, totalCars, completedCars: Math.min(totalCars, Math.max(0, s.completedCars + d.done)) };
+    });
+  }, [sessions, queue]);
+
+  // Today's towers lead. Earlier days that were never finished stay listed —
+  // and completable — but sit underneath as MISSED, so the backlog never
+  // crowds out today's round (same ordering as the web worker dashboard).
+  const { towerGroups, missedGroups } = useMemo(() => {
+    const today: SessionSummary[] = [];
+    const missed: SessionSummary[] = [];
+    for (const sess of adjusted) {
+      const bucket = dayBucket(sess.scheduledDate, now);
+      if (bucket === 'today') today.push(sess);
+      else if (bucket === 'overdue' && OPEN_STATUSES.has(sess.status)) missed.push(sess);
+    }
+    return {
+      towerGroups: resolveTowerGroups(today),
+      missedGroups: resolveTowerGroups(missed).filter(g => g.openCars > 0),
+    };
+  }, [adjusted, now]);
 
   const { total, done } = useMemo(() => ({
     total: towerGroups.reduce((sum, g) => sum + g.totalCars, 0),
     done:  towerGroups.reduce((sum, g) => sum + g.completedCars, 0),
   }), [towerGroups]);
-  const pct   = total > 0 ? Math.round((done / total) * 100) : 0;
+  const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+  const left = Math.max(total - done, 0);
 
   const assignedSocieties = worker ? getAssignedSocieties(worker) : [];
 
-  const now      = new Date();
-  const hour     = now.getHours();
-  const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+  const hour      = now.getHours();
+  const greeting  = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
   const firstName = (worker?.name ?? 'Worker').split(' ')[0];
   const initials  = (worker?.name ?? '?').split(' ').map(w => w[0]).slice(0, 2).join('').toUpperCase();
+  const online    = Boolean(worker?.isOnline);
 
-  const s = useMemo(() => makeStyles(c), [c]);
+  function openTower(group: TowerGroupSummary) {
+    router.push({
+      pathname: '/(worker)/tower-detail',
+      params: { societyId: group.societyId, tower: group.tower },
+    });
+  }
+
+  function toggleDuty() {
+    if (!uid || !worker) return;
+    setToggling(true);
+    firestore().collection('workers').doc(uid).update({ isOnline: !worker.isOnline })
+      .catch(err => showDialog('Could not update duty status', err?.message ?? 'Please try again.'))
+      .finally(() => setToggling(false));
+  }
 
   return (
     <ScrollView
@@ -128,104 +169,87 @@ export default function WorkerHome() {
       contentContainerStyle={{ paddingBottom: spacing[10] }}
       showsVerticalScrollIndicator={false}
     >
-      {/* Top bar */}
-      <View style={[s.topBar, { paddingTop: insets.top + 12 }]}>
-        <View style={s.greeting}>
-          <View style={s.avatar}>
-            <Text style={s.avatarText}>{initials}</Text>
-          </View>
-          <View>
-            <Text style={ss.eyebrow}>
-              {now.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' }).toUpperCase()}
-            </Text>
-            <Text style={s.greetingText}>{greeting}, {firstName}. 👋</Text>
-          </View>
+      {/* Greeting */}
+      <View style={[s.topBar, { paddingTop: insets.top + spacing[3] }]}>
+        <View style={s.avatar}>
+          <Text style={s.avatarText}>{initials}</Text>
         </View>
-        <TouchableOpacity
-          style={[s.toggle, worker?.isOnline && s.toggleOn]}
-          onPress={() => {
-            if (!uid || !worker) return;
-            setToggling(true);
-            firestore().collection('workers').doc(uid).update({ isOnline: !worker.isOnline })
-              .catch(() => {})
-              .finally(() => setToggling(false));
-          }}
-          disabled={toggling}
-          activeOpacity={0.75}
-        >
-          <View style={[s.dot, worker?.isOnline ? s.dotOn : s.dotOff]} />
-          <Text style={[s.toggleText, worker?.isOnline && s.toggleTextOn]}>
-            {worker?.isOnline ? 'ON DUTY' : 'OFF DUTY'}
+        <View style={{ flex: 1 }}>
+          <Text style={s.date}>
+            {now.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short' }).toUpperCase()}
           </Text>
-        </TouchableOpacity>
+          <Text style={s.greetingText} numberOfLines={1}>{greeting}, {firstName}. 👋</Text>
+        </View>
       </View>
+
+      {/* Duty switch — a full-width control, not a small pill: it decides whether work is routed to you. */}
+      <TouchableOpacity
+        style={[s.duty, online ? s.dutyOn : s.dutyOff]}
+        onPress={toggleDuty}
+        disabled={toggling || !worker}
+        activeOpacity={0.85}
+        accessibilityRole="switch"
+        accessibilityState={{ checked: online, busy: toggling }}
+        accessibilityLabel={online ? 'On duty. Tap to go off duty.' : 'Off duty. Tap to go on duty.'}
+      >
+        <View style={[s.dutyDot, { backgroundColor: online ? '#fff' : sun.textSec }]} />
+        <View style={{ flex: 1 }}>
+          <Text style={[s.dutyEn, online && { color: '#fff' }]}>{online ? say.onDuty[0] : say.offDuty[0]}</Text>
+          <Text style={[s.dutyHi, online && { color: '#fff' }]}>{online ? say.onDuty[1] : say.offDuty[1]}</Text>
+        </View>
+        {toggling
+          ? <ActivityIndicator color={online ? '#fff' : sun.text} />
+          : <Text style={[s.dutyAction, online && { color: '#fff' }]}>{online ? 'TAP TO GO OFF' : 'TAP TO START'}</Text>}
+      </TouchableOpacity>
 
       <OfflineStrip />
 
-      {/* Society assignment card */}
-      {assignedSocieties.length > 0 ? (
-        <View style={s.societyCard}>
-          <View style={s.societyRow}>
-            <View style={s.societyIcon}>
-              <Building2 size={18} color={c.sageInk} strokeWidth={1.5} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={s.societyName}>{assignedSocieties.map(a => a.name).join(', ')}</Text>
-              <Text style={s.societyMeta}>
-                {assignedSocieties.length > 1 ? `${assignedSocieties.length} SOCIETIES` : "TODAY'S ASSIGNMENT"}
-              </Text>
-            </View>
-            <View style={[s.progressBadge, pct === 100 && total > 0 && s.progressBadgeDone]}>
-              <Text style={[s.progressBadgeText, pct === 100 && total > 0 && s.progressBadgeTextDone]}>
-                {done}/{total} done
-              </Text>
-            </View>
-          </View>
-
-          {total > 0 && (
-            <View style={s.progressTrack}>
-              <View style={[s.progressFill, { width: `${pct}%` as any }]} />
-            </View>
-          )}
-        </View>
-      ) : (
-        <View style={s.noSocietyCard}>
-          <Building2 size={28} color={c.fg3} strokeWidth={1.5} />
+      {assignedSocieties.length === 0 ? (
+        <View style={s.noSociety}>
+          <Building2 size={32} color={sun.textSec} strokeWidth={1.75} />
           <Text style={s.noSocietyTitle}>No society assigned</Text>
           <Text style={s.noSocietyBody}>
-            Contact your admin to get assigned to a society before starting your shift.
+            Ask your admin to assign you to a society before your shift.{'\n'}एडमिन से सोसाइटी असाइन करवाएं।
           </Text>
         </View>
-      )}
-
-      {/* Towers list */}
-      {assignedSocieties.length > 0 && (
+      ) : (
         <>
-          {loading ? (
-            <ActivityIndicator style={{ marginTop: spacing[8] }} color={c.fg3} />
-          ) : towerGroups.length === 0 ? (
-            <View style={s.emptyList}>
-              <Text style={s.emptyListText}>
-                No cars scheduled for today. Sessions are created by your admin.
-              </Text>
+          {/* Today's progress — the one number a worker needs on arrival. */}
+          <View style={s.hero} accessibilityLabel={`${done} of ${total} cars done today, ${left} left`}>
+            <Text style={s.heroLabel}>{assignedSocieties.map(a => a.name).join(', ').toUpperCase()}</Text>
+            <View style={s.heroRow}>
+              <Text style={s.heroBig}>{left}</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={s.heroLeft}>{left === 1 ? 'car' : 'cars'} left today</Text>
+                <Text style={s.heroLeftHi}>आज की बाकी गाड़ियाँ</Text>
+              </View>
             </View>
+            <View style={s.track}>
+              <View style={[s.fill, { width: `${pct}%` }]} />
+            </View>
+            <Text style={s.heroMeta}>{done} of {total} done · {pct}%</Text>
+          </View>
+
+          {loading ? (
+            <ActivityIndicator style={{ marginTop: spacing[8] }} color={sun.textSec} size="large" />
           ) : (
-            <Group header="TODAY'S TOWERS">
-              {towerGroups.map((group, i) => (
-                <Row
-                  key={group.key}
-                  icon={<Building2 size={16} color={c.sageInk} strokeWidth={1.5} />}
-                  title={group.tower}
-                  sub={group.societyName}
-                  value={`${group.openCars} open`}
-                  onPress={() => router.push({
-                    pathname: '/(worker)/tower-detail',
-                    params: { societyId: group.societyId, tower: group.tower },
-                  })}
-                  isLast={i === towerGroups.length - 1}
-                />
+            <>
+              <SectionTitle en="TODAY'S TOWERS" hi="आज के टावर" />
+              {towerGroups.length === 0 ? (
+                <Text style={s.empty}>No cars scheduled for today. Sessions are created by your admin.</Text>
+              ) : towerGroups.map(group => (
+                <TowerCard key={group.key} group={group} onPress={() => openTower(group)} />
               ))}
-            </Group>
+
+              {missedGroups.length > 0 && (
+                <>
+                  <SectionTitle en={say.missed[0]} hi={say.missed[1]} danger />
+                  {missedGroups.map(group => (
+                    <TowerCard key={`missed-${group.key}`} group={group} missed onPress={() => openTower(group)} />
+                  ))}
+                </>
+              )}
+            </>
           )}
         </>
       )}
@@ -233,38 +257,97 @@ export default function WorkerHome() {
   );
 }
 
+function SectionTitle({ en, hi, danger }: { en: string; hi: string; danger?: boolean }) {
+  return (
+    <View style={s.section}>
+      <Text style={[s.sectionEn, danger && { color: sun.danger }]}>{en}</Text>
+      <Text style={[s.sectionHi, danger && { color: sun.danger }]}>{hi}</Text>
+    </View>
+  );
+}
+
+function TowerCard({ group, missed, onPress }: { group: TowerGroupSummary; missed?: boolean; onPress: () => void }) {
+  const pct = group.totalCars > 0 ? Math.round((group.completedCars / group.totalCars) * 100) : 0;
+  const allDone = !missed && group.totalCars > 0 && group.openCars <= 0;
+  return (
+    <TouchableOpacity
+      style={[s.tower, missed && s.towerMissed]}
+      onPress={onPress}
+      activeOpacity={0.85}
+      accessibilityRole="button"
+      accessibilityLabel={`${group.tower}, ${group.societyName}. ${missed ? `${group.openCars} missed` : `${group.openCars} left of ${group.totalCars}`}`}
+    >
+      <View style={[s.towerIcon, { backgroundColor: missed ? sun.danger : sun.sage }]}>
+        <Building2 size={22} color="#fff" strokeWidth={1.75} />
+      </View>
+      <View style={{ flex: 1, gap: 6 }}>
+        <Text style={s.towerName} numberOfLines={1}>{group.tower}</Text>
+        <Text style={s.towerSociety} numberOfLines={1}>{group.societyName}</Text>
+        {!missed ? (
+          <View style={s.towerTrack}>
+            <View style={[s.towerFill, { width: `${pct}%` }]} />
+          </View>
+        ) : null}
+      </View>
+      <View style={s.towerCount}>
+        <Text style={[s.towerCountBig, missed && { color: sun.danger }, allDone && { color: sun.success }]}>
+          {allDone ? '✓' : Math.max(group.openCars, 0)}
+        </Text>
+        <Text style={[s.towerCountLabel, missed && { color: sun.danger }]}>
+          {allDone ? 'DONE' : missed ? 'MISSED' : 'LEFT'}
+        </Text>
+      </View>
+      <ChevronRight size={22} color={sun.textSec} strokeWidth={2} />
+    </TouchableOpacity>
+  );
+}
+
 // ─── Styles ───────────────────────────────────────────────────────────────────
 
-function makeStyles(c: ReturnType<typeof useThemeColors>) {
-  return StyleSheet.create({
-    root:                  { flex: 1, backgroundColor: c.ink },
-    topBar:                { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing[5], paddingBottom: spacing[3] },
-    greeting:              { flexDirection: 'row', alignItems: 'center', gap: 10 },
-    avatar:                { width: 36, height: 36, borderRadius: 999, backgroundColor: c.sage, alignItems: 'center', justifyContent: 'center' },
-    avatarText:            { fontFamily: typography.sansSemiBold, fontSize: 14, color: c.sageInk },
-    greetingText:          { fontFamily: typography.sansMedium, fontSize: 17, color: c.fg, letterSpacing: -0.2 },
-    toggle:                { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 6, paddingHorizontal: 10, borderRadius: 999, backgroundColor: c.lineFaint, borderWidth: 1, borderColor: c.line },
-    toggleOn:              { backgroundColor: c.sageFaint, borderColor: c.sageBorder },
-    dot:                   { width: 7, height: 7, borderRadius: 999 },
-    dotOn:                 { backgroundColor: c.success },
-    dotOff:                { backgroundColor: c.fg3 },
-    toggleText:            { fontFamily: typography.mono, fontSize: 10, letterSpacing: 0.8, color: c.fg2, textTransform: 'uppercase' },
-    toggleTextOn:          { color: c.fg },
-    societyCard:           { marginHorizontal: spacing[5], marginTop: spacing[3], backgroundColor: c.card, borderRadius: radii.lg, borderWidth: 1, borderColor: c.line, padding: spacing[4], gap: spacing[3] },
-    societyRow:            { flexDirection: 'row', alignItems: 'center', gap: 10 },
-    societyIcon:           { width: 40, height: 40, borderRadius: 10, backgroundColor: c.sage, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
-    societyName:           { fontFamily: typography.sansSemiBold, fontSize: 15, color: c.fg },
-    societyMeta:           { fontFamily: typography.mono, fontSize: 10, color: c.fg3, letterSpacing: 0.5, marginTop: 2 },
-    progressBadge:         { borderRadius: 999, paddingVertical: 4, paddingHorizontal: 10, backgroundColor: c.sageFaint },
-    progressBadgeDone:     { backgroundColor: c.successFaint },
-    progressBadgeText:     { fontFamily: typography.mono, fontSize: 11, letterSpacing: 0.5, color: c.sageHi },
-    progressBadgeTextDone: { color: c.success },
-    progressTrack:         { height: 4, backgroundColor: c.lineFaint, borderRadius: 999, overflow: 'hidden' },
-    progressFill:          { height: '100%', backgroundColor: c.sage, borderRadius: 999 },
-    noSocietyCard:         { marginHorizontal: spacing[5], marginTop: spacing[4], backgroundColor: c.card, borderRadius: radii.lg, borderWidth: 1, borderColor: c.line, padding: spacing[8], alignItems: 'center', gap: spacing[3] },
-    noSocietyTitle:        { fontFamily: typography.serif, fontSize: 18, color: c.fg, letterSpacing: -0.2 },
-    noSocietyBody:         { fontFamily: typography.sans, fontSize: 13, color: c.fg2, textAlign: 'center', lineHeight: 20 },
-    emptyList:             { paddingVertical: spacing[6], paddingHorizontal: spacing[5] },
-    emptyListText:         { fontFamily: typography.sans, fontSize: 13, color: c.fg3, textAlign: 'center', lineHeight: 20 },
-  });
-}
+const s = StyleSheet.create({
+  root:           { flex: 1, backgroundColor: sun.bg },
+  topBar:         { flexDirection: 'row', alignItems: 'center', gap: spacing[3], paddingHorizontal: spacing[5], paddingBottom: spacing[4] },
+  avatar:         { width: 48, height: 48, borderRadius: 24, backgroundColor: sun.sage, alignItems: 'center', justifyContent: 'center' },
+  avatarText:     { fontFamily: typography.sansBold, fontSize: 18, color: '#fff' },
+  date:           { fontFamily: typography.monoMedium, fontSize: 12, color: sun.textSec, letterSpacing: 1 },
+  greetingText:   { fontFamily: typography.sansBold, fontSize: 22, color: sun.text, letterSpacing: -0.3, marginTop: 2 },
+
+  duty:           { marginHorizontal: spacing[5], flexDirection: 'row', alignItems: 'center', gap: spacing[3], minHeight: 64, paddingHorizontal: spacing[4], borderRadius: radii.md, borderWidth: 1.5, marginBottom: spacing[3] },
+  dutyOn:         { backgroundColor: sun.success, borderColor: sun.success },
+  dutyOff:        { backgroundColor: sun.card, borderColor: sun.border },
+  dutyDot:        { width: 12, height: 12, borderRadius: 6 },
+  dutyEn:         { fontFamily: typography.sansBold, fontSize: 17, color: sun.text, letterSpacing: 0.4 },
+  dutyHi:         { fontFamily: typography.sans, fontSize: 13, color: sun.textSec },
+  dutyAction:     { fontFamily: typography.monoMedium, fontSize: 11, color: sun.textSec, letterSpacing: 0.8 },
+
+  hero:           { marginHorizontal: spacing[5], backgroundColor: sun.card, borderRadius: radii.lg, borderWidth: 1, borderColor: sun.hairline, padding: spacing[5], gap: spacing[3] },
+  heroLabel:      { fontFamily: typography.monoMedium, fontSize: 12, color: sun.textSec, letterSpacing: 1 },
+  heroRow:        { flexDirection: 'row', alignItems: 'center', gap: spacing[4] },
+  heroBig:        { fontFamily: typography.sansBold, fontSize: 56, lineHeight: 60, color: sun.sage, letterSpacing: -2 },
+  heroLeft:       { fontFamily: typography.sansSemiBold, fontSize: 20, color: sun.text },
+  heroLeftHi:     { fontFamily: typography.sans, fontSize: 15, color: sun.textSec, marginTop: 2 },
+  track:          { height: 10, borderRadius: 5, backgroundColor: sun.cardMuted, overflow: 'hidden' },
+  fill:           { height: 10, borderRadius: 5, backgroundColor: sun.success },
+  heroMeta:       { fontFamily: typography.sansMedium, fontSize: 15, color: sun.textSec },
+
+  section:        { flexDirection: 'row', alignItems: 'baseline', gap: spacing[2], paddingHorizontal: spacing[5], marginTop: spacing[6], marginBottom: spacing[3] },
+  sectionEn:      { fontFamily: typography.monoMedium, fontSize: 13, color: sun.text, letterSpacing: 1 },
+  sectionHi:      { fontFamily: typography.sans, fontSize: 13, color: sun.textSec },
+
+  tower:          { marginHorizontal: spacing[5], marginBottom: spacing[3], flexDirection: 'row', alignItems: 'center', gap: spacing[3], minHeight: 88, backgroundColor: sun.card, borderRadius: radii.lg, borderWidth: 1, borderColor: sun.hairline, paddingVertical: spacing[3], paddingLeft: spacing[4], paddingRight: spacing[3] },
+  towerMissed:    { borderColor: sun.danger, borderWidth: 1.5, backgroundColor: '#FFF8F6' },
+  towerIcon:      { width: 48, height: 48, borderRadius: radii.md, alignItems: 'center', justifyContent: 'center' },
+  towerName:      { fontFamily: typography.sansBold, fontSize: 20, color: sun.text, letterSpacing: -0.3 },
+  towerSociety:   { fontFamily: typography.sans, fontSize: 14, color: sun.textSec, marginTop: -4 },
+  towerTrack:     { height: 6, borderRadius: 3, backgroundColor: sun.cardMuted, overflow: 'hidden' },
+  towerFill:      { height: 6, borderRadius: 3, backgroundColor: sun.success },
+  towerCount:     { alignItems: 'center', minWidth: 52 },
+  towerCountBig:  { fontFamily: typography.sansBold, fontSize: 28, color: sun.text, lineHeight: 32 },
+  towerCountLabel:{ fontFamily: typography.monoMedium, fontSize: 11, color: sun.textSec, letterSpacing: 0.8 },
+
+  empty:          { fontFamily: typography.sansMedium, fontSize: 15, color: sun.textSec, textAlign: 'center', lineHeight: 22, paddingHorizontal: spacing[6], paddingVertical: spacing[4] },
+
+  noSociety:      { marginHorizontal: spacing[5], marginTop: spacing[2], backgroundColor: sun.card, borderRadius: radii.lg, borderWidth: 1, borderColor: sun.hairline, padding: spacing[8], alignItems: 'center', gap: spacing[3] },
+  noSocietyTitle: { fontFamily: typography.sansBold, fontSize: 20, color: sun.text },
+  noSocietyBody:  { fontFamily: typography.sans, fontSize: 15, color: sun.textSec, textAlign: 'center', lineHeight: 22 },
+});

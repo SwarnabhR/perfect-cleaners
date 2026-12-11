@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { ScrollView, View, Text, TouchableOpacity, StyleSheet, Alert, ActivityIndicator, Linking } from 'react-native';
+import { ScrollView, View, Text, TouchableOpacity, StyleSheet, ActivityIndicator, Linking } from 'react-native';
+import { showDialog } from '../../../components/AppDialog';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Bell, Shield, HelpCircle, Star } from 'lucide-react-native';
@@ -12,6 +13,7 @@ import { useThemeColors } from '../../../theme';
 import { useSharedStyles } from '../../../theme/sharedStyles';
 import TabTopBar from '../../../components/TabTopBar';
 import { Group, Row } from '../../../components/RowGroup';
+import { WEB_API_URL } from '../../../lib/webApi';
 
 export default function WorkerProfileTab() {
   const insets = useSafeAreaInsets();
@@ -36,7 +38,7 @@ export default function WorkerProfileTab() {
   }, [uid]);
 
   async function handleSignOut() {
-    Alert.alert('Sign out', 'Are you sure you want to sign out?', [
+    showDialog('Sign out', 'Are you sure you want to sign out?', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Sign Out',
@@ -47,7 +49,7 @@ export default function WorkerProfileTab() {
             await auth().signOut();
             router.replace('/(auth)/login');
           } catch (err: any) {
-            Alert.alert('Error', err?.message ?? 'Failed to sign out. Please try again.');
+            showDialog('Error', err?.message ?? 'Failed to sign out. Please try again.');
           }
         },
       },
@@ -95,14 +97,14 @@ export default function WorkerProfileTab() {
             <View style={[s.ratingBadge, { backgroundColor: c.card, borderColor: c.line }]}>
               <Star size={13} color={c.gold ?? c.warm} strokeWidth={1.5} fill={c.gold ?? c.warm} />
               <Text style={[s.ratingText, { color: c.fg }]}>{rating}</Text>
-              <Text style={[s.ratingCount, { color: c.fg3 }]}>· {jobs} jobs</Text>
+              <Text style={[s.ratingCount, { color: c.fg3 }]}>· {jobs} {jobs === 1 ? 'job' : 'jobs'}</Text>
             </View>
           </View>
 
           <Group header="Account">
-            <Row icon={<Bell     size={14} color={c.fg2} strokeWidth={1.5} />} title="Notifications" onPress={() => router.push('/(worker)/notifications')} />
-            <Row icon={<Shield   size={14} color={c.fg2} strokeWidth={1.5} />} title="Privacy" onPress={() => Linking.openURL('https://perfectcleaners.in/privacy')} />
-            <Row icon={<HelpCircle size={14} color={c.fg2} strokeWidth={1.5} />} title="Help & Support" isLast onPress={() => Linking.openURL('https://perfectcleaners.in/contact')} />
+            <Row icon={<Bell     size={16} color={c.sageInk} strokeWidth={1.5} />} title="Notifications" onPress={() => router.push('/(worker)/notifications')} />
+            <Row icon={<Shield   size={16} color={c.sageInk} strokeWidth={1.5} />} title="Privacy" onPress={() => Linking.openURL(`${WEB_API_URL}/privacy`)} />
+            <Row icon={<HelpCircle size={16} color={c.sageInk} strokeWidth={1.5} />} title="Help & Support" isLast onPress={() => Linking.openURL(`${WEB_API_URL}/contact`)} />
           </Group>
 
           <View style={s.signOutWrap}>

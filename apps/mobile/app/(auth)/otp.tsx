@@ -1,5 +1,6 @@
-import { useState, useRef } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, Alert } from 'react-native';
+import { useEffect, useState, useRef } from 'react';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet } from 'react-native';
+import { showDialog } from '../../components/AppDialog';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import auth from '@react-native-firebase/auth';
@@ -24,12 +25,52 @@ export default function OTPScreen() {
   const complete = digits.every(Boolean);
 
   function handleDigit(val: string, idx: number) {
-    const d = val.replace(/\D/g, '').slice(-1);
+    const all = val.replace(/\D/g, '');
+    // SMS autofill or a paste drops the whole code into one box: spread it out.
+    if (all.length > 1) {
+      const next = [...digits];
+      all.slice(0, OTP_LEN - idx).split('').forEach((d, i) => { next[idx + i] = d; });
+      setDigits(next);
+      refs.current[Math.min(idx + all.length, OTP_LEN - 1)]?.focus();
+      return;
+    }
+    const d = all.slice(-1);
     const next = [...digits];
     next[idx] = d;
     setDigits(next);
     if (d && idx < OTP_LEN - 1) refs.current[idx + 1]?.focus();
   }
+
+  // One way in for everyone: the role comes from the signed-in uid —
+  // admins/{uid} → admin, workers/{uid} → worker, otherwise customer.
+  const routed = useRef(false);
+  async function routeSignedIn(uid: string) {
+    if (routed.current) return;
+    routed.current = true;
+    const staffRole = await resolveRole(uid);
+    if (staffRole !== 'customer') {
+      await cacheRole(staffRole);
+      router.replace(staffRole === 'admin' ? '/(admin)/(tabs)' : '/(worker)/(tabs)');
+      return;
+    }
+    const existing = await AsyncStorage.getItem('@pc/onboarding');
+    await AsyncStorage.setItem('@pc/role', 'customer');
+    router.replace(existing ? '/(customer)/' : '/(onboarding)/name');
+  }
+
+  // Android can verify the number by itself (it reads the SMS, or Play
+  // services confirms the SIM): the user is then signed in without typing
+  // anything and confirm() is never needed.
+  useEffect(() => auth().onAuthStateChanged(user => {
+    if (user?.phoneNumber && user.phoneNumber.endsWith(phone ?? '')) {
+      void routeSignedIn(user.uid).catch(() => { routed.current = false; });
+    }
+  }), [phone]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Verify as soon as the last digit lands (typed or autofilled).
+  useEffect(() => {
+    if (digits.every(Boolean)) void handleVerify();
+  }, [digits]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function handleBackspace(idx: number) {
     if (!digits[idx] && idx > 0) {
@@ -46,9 +87,9 @@ export default function OTPScreen() {
       const confirmation = await auth().signInWithPhoneNumber(`+91${phone}`);
       setPendingConfirmation(confirmation);
       setDigits(Array(OTP_LEN).fill(''));
-      Alert.alert('Code Sent', 'A new code has been sent to your number.');
+      showDialog('Code Sent', 'A new code has been sent to your number.');
     } catch (err: any) {
-      Alert.alert('Error', err?.message ?? 'Failed to resend. Please go back and try again.');
+      showDialog('Error', err?.message ?? 'Failed to resend. Please go back and try again.');
     }
   }
 
@@ -61,23 +102,16 @@ export default function OTPScreen() {
       if (!conf || conf.verificationId !== verificationId) {
         throw new Error('Session expired. Please go back and request a new code.');
       }
-      await conf.confirm(code);
+      // Already signed in by Android's automatic verification: nothing to confirm.
+      if (!auth().currentUser) await conf.confirm(code);
 
       // Use uid from the now-confirmed auth session
       const uid = auth().currentUser?.uid;
       if (!uid) throw new Error('Phone verification did not create a signed-in session. Please try again.');
-      const staffRole = await resolveRole(uid);
-      if (staffRole !== 'customer') {
-        await cacheRole(staffRole);
-        router.replace(staffRole === 'admin' ? '/(admin)/(tabs)' : '/(worker)/(tabs)');
-        return;
-      }
-
-      const existing = await AsyncStorage.getItem('@pc/onboarding');
-      await AsyncStorage.setItem('@pc/role', 'customer');
-      router.replace(existing ? '/(customer)/' : '/(onboarding)/name');
+      await routeSignedIn(uid);
     } catch (err: any) {
-      Alert.alert('Verification Failed', err?.message || 'Invalid code. Please try again.');
+      routed.current = false;
+      showDialog('Verification Failed', err?.message || 'Invalid code. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -107,9 +141,14 @@ export default function OTPScreen() {
               if (nativeEvent.key === 'Backspace') handleBackspace(i);
             }}
             keyboardType="number-pad"
-            maxLength={1}
+            // The first box takes the whole code from SMS autofill / paste.
+            maxLength={i === 0 ? OTP_LEN : 1}
             selectTextOnFocus
             textAlign="center"
+            autoComplete={i === 0 ? 'sms-otp' : 'off'}
+            textContentType={i === 0 ? 'oneTimeCode' : 'none'}
+            importantForAutofill={i === 0 ? 'yes' : 'no'}
+            autoFocus={i === 0}
           />
         ))}
       </View>

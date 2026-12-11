@@ -1,13 +1,16 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AppState } from 'react-native';
+import { showDialog } from '../components/AppDialog';
 import NetInfo from '@react-native-community/netinfo';
-import { flush, getPending } from './outbox';
+import { flush, getPending, type OutboxItem } from './outbox';
 
 interface ConnectivityValue {
   /** Device has a usable internet connection. */
   isOnline: boolean;
-  /** Number of admin actions waiting in the outbox. */
+  /** Number of actions (admin or worker) waiting in the outbox. */
   pending: number;
+  /** The queued actions themselves, oldest first — screens overlay them on live data. */
+  queue: OutboxItem[];
   /** A replay is in progress. */
   syncing: boolean;
   /** Re-read the queued count (call right after enqueueing an action). */
@@ -19,6 +22,7 @@ interface ConnectivityValue {
 const Ctx = createContext<ConnectivityValue>({
   isOnline: true,
   pending: 0,
+  queue: [],
   syncing: false,
   refreshPending: () => {},
   sync: async () => {},
@@ -31,19 +35,30 @@ const Ctx = createContext<ConnectivityValue>({
  */
 export function ConnectivityProvider({ children }: { children: ReactNode }) {
   const [isOnline, setIsOnline] = useState(true);
-  const [pending, setPending]   = useState(0);
+  const [queue, setQueue]       = useState<OutboxItem[]>([]);
+  const pending = queue.length;
   const [syncing, setSyncing]   = useState(false);
   const onlineRef = useRef(true);
 
   const refreshPending = useCallback(() => {
-    getPending().then(items => setPending(items.length)).catch(() => {});
+    getPending().then(setQueue).catch(() => {});
   }, []);
 
   const sync = useCallback(async () => {
     if (!onlineRef.current) return;
     setSyncing(true);
     try {
-      await flush();
+      const { failed } = await flush();
+      // These were shown as done optimistically when queued — say so when the
+      // server turned them down, or the admin believes they went through.
+      if (failed > 0) {
+        showDialog(
+          'Some offline changes failed',
+          `${failed} queued action${failed === 1 ? '' : 's'} could not be applied on the server. Please check and redo ${failed === 1 ? 'it' : 'them'}.`,
+        );
+      }
+    } catch {
+      // Storage error — leave the queue as it was and retry on the next trigger.
     } finally {
       setSyncing(false);
       refreshPending();
@@ -74,8 +89,17 @@ export function ConnectivityProvider({ children }: { children: ReactNode }) {
     };
   }, [sync, refreshPending]);
 
+  // Patchy mobile data can come back without a clean NetInfo transition (or
+  // report "online" while requests still fail), so keep retrying while
+  // anything is queued.
+  useEffect(() => {
+    if (pending === 0) return;
+    const id = setInterval(() => { void sync(); }, 60_000);
+    return () => clearInterval(id);
+  }, [pending, sync]);
+
   return (
-    <Ctx.Provider value={{ isOnline, pending, syncing, refreshPending, sync }}>
+    <Ctx.Provider value={{ isOnline, pending, queue, syncing, refreshPending, sync }}>
       {children}
     </Ctx.Provider>
   );

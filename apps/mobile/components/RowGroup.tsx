@@ -84,12 +84,18 @@ export interface RowProps {
 }
 export function Row({ icon, iconBg, title, sub, value, trailing, destructive, titleColor, onPress, isLast }: RowProps) {
   const c = useThemeColors();
-  const rowStyle = [
-    { flexDirection: 'row' as const, alignItems: 'center' as const, gap: 12, paddingVertical: 4, paddingHorizontal: 20, minHeight: 52 },
-    !isLast && { borderBottomWidth: 1, borderBottomColor: c.line, marginLeft: 16 },
-  ];
+  // The inset divider is its own hairline. It used to be a bottom border plus
+  // marginLeft on the row itself, which shifted every row but the last one
+  // 16pt to the right, so icons and titles didn't line up down the list.
+  const rowStyle = { flexDirection: 'row' as const, alignItems: 'center' as const, gap: 12, paddingVertical: 4, paddingHorizontal: 20, minHeight: 52 };
   const inner = (
     <>
+      {!isLast && (
+        <View
+          pointerEvents="none"
+          style={{ position: 'absolute', bottom: 0, right: 0, left: icon != null ? 64 : 20, height: 1, backgroundColor: c.line }}
+        />
+      )}
       {icon != null && (
         <View style={{ width: 32, height: 32, borderRadius: 8, alignItems: 'center', justifyContent: 'center', flexShrink: 0, backgroundColor: iconBg ?? c.sageHi }}>
           {icon}

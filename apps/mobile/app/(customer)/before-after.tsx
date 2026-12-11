@@ -29,7 +29,7 @@ export default function BeforeAfterViewer() {
       .collection('bookings')
       .doc(bookingId)
       .onSnapshot(snap => {
-        if (!Boolean(snap.exists)) return;
+        if (!snap.exists()) return;
         const data = snap.data();
         setBeforeUrl(data?.photos?.before?.[0] ?? null);
         setAfterUrl(data?.photos?.after?.[0]  ?? null);
