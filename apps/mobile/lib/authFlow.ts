@@ -5,7 +5,7 @@ import {
   GoogleSignin, isErrorWithCode, isSuccessResponse, statusCodes,
 } from '@react-native-google-signin/google-signin';
 import { ApiError, NetworkError, WEB_API_URL } from './webApi';
-import { cacheRole, KEY_ONBOARDING, KEY_ROLE, resolveRole } from './role';
+import { cacheRole, KEY_ONBOARDING, KEY_ROLE, KEY_ROLES, resolveRoles } from './role';
 
 export const MIN_PASSWORD_LENGTH = 8;
 
@@ -126,6 +126,7 @@ export async function signOutEverywhere() {
     await GoogleSignin.signOut().catch(() => {});
   }
   await auth().signOut();
+  await AsyncStorage.removeItem(KEY_ROLES);
 }
 
 /**
@@ -133,13 +134,14 @@ export async function signOutEverywhere() {
  * admins/{uid} → admin, workers/{uid} → worker, otherwise customer.
  */
 export async function routeAfterSignIn(uid: string) {
-  const role = await resolveRole(uid);
+  const roles = await resolveRoles(uid);
+  const role = roles[0];
   if (role !== 'customer') {
-    await cacheRole(role);
+    await cacheRole(role, roles);
     router.replace(role === 'admin' ? '/(admin)/(tabs)' : '/(worker)/(tabs)');
     return;
   }
   const existing = await AsyncStorage.getItem(KEY_ONBOARDING);
-  await AsyncStorage.setItem(KEY_ROLE, 'customer');
+  await AsyncStorage.multiSet([[KEY_ROLE, 'customer'], [KEY_ROLES, JSON.stringify(roles)]]);
   router.replace(existing ? '/(customer)/' : '/(onboarding)/name');
 }

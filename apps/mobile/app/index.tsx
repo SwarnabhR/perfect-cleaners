@@ -7,7 +7,7 @@ import firestore from '@react-native-firebase/firestore';
 import { typography } from '@pc/tokens';
 import { useThemeColors } from '../theme';
 import BrandLogo from '../components/BrandLogo';
-import { cacheRole, resolveRole } from '../lib/role';
+import { cacheRole, resolveRoles } from '../lib/role';
 
 const KEY_ONBOARDING = '@pc/onboarding';
 const KEY_ROLE       = '@pc/role';
@@ -52,9 +52,10 @@ export default function Index() {
         }
 
         // Fresh install or cleared storage: staff are identified by admins/{uid} or workers/{uid}.
-        const staffRole = await withTimeout(resolveRole(user.uid), 6000);
+        const roles = await withTimeout(resolveRoles(user.uid), 6000);
+        const staffRole = roles[0];
         if (staffRole !== 'customer') {
-          await cacheRole(staffRole);
+          await cacheRole(staffRole, roles);
           routeByRole(staffRole);
           return;
         }

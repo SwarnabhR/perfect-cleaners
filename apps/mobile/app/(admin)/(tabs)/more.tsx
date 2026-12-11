@@ -8,6 +8,7 @@ import {
 } from 'lucide-react-native';
 import { typography, spacing, radii } from '@pc/tokens';
 import AdminScreen from '../../../components/AdminScreen';
+import RoleSwitcher from '../../../components/RoleSwitcher';
 import { Mono } from '../../../components/admin/kit';
 import { useThemeColors } from '../../../theme';
 import { CRON_TASKS, cronHealthState, type CronHealthLike } from '../../../lib/cron-tasks';
@@ -71,6 +72,7 @@ export default function MoreScreen() {
   return (
     <AdminScreen eyebrow="[ADMIN] [05]" title="More">
       <ScrollView contentContainerStyle={s.list}>
+        <RoleSwitcher current="admin" />
         {groups.map(g => (
           <View key={g.title} style={{ gap: spacing[2] }}>
             <Mono>{g.title}</Mono>

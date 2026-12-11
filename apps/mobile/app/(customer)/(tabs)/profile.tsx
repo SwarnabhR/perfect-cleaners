@@ -14,6 +14,7 @@ import { typography, spacing } from '@pc/tokens';
 import { useThemeColors } from '../../../theme';
 import { useSharedStyles } from '../../../theme/sharedStyles';
 import TabTopBar from '../../../components/TabTopBar';
+import RoleSwitcher from '../../../components/RoleSwitcher';
 import { Group, Row } from '../../../components/RowGroup';
 
 function initials(name: string): string {
@@ -77,6 +78,10 @@ export default function ProfileTab() {
     >
       <View style={{ paddingTop: insets.top }}>
         <TabTopBar />
+      </View>
+
+      <View style={{ paddingHorizontal: spacing[5], paddingBottom: spacing[4] }}>
+        <RoleSwitcher current="customer" />
       </View>
 
       {/* Avatar + identity */}

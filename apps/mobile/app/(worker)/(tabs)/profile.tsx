@@ -13,6 +13,7 @@ import { typography, spacing, radii } from '@pc/tokens';
 import { useThemeColors } from '../../../theme';
 import { useSharedStyles } from '../../../theme/sharedStyles';
 import TabTopBar from '../../../components/TabTopBar';
+import RoleSwitcher from '../../../components/RoleSwitcher';
 import { Group, Row } from '../../../components/RowGroup';
 import { WEB_API_URL } from '../../../lib/webApi';
 
@@ -81,6 +82,9 @@ export default function WorkerProfileTab() {
         <ActivityIndicator style={{ marginTop: 60 }} color={c.fg3} />
       ) : (
         <>
+          <View style={{ paddingHorizontal: spacing[5], paddingBottom: spacing[4] }}>
+            <RoleSwitcher current="worker" />
+          </View>
           {/* Avatar + name */}
           <View style={s.avatarSection}>
             <View style={[s.avatar, { backgroundColor: c.sage }]}>
