@@ -25,22 +25,23 @@ test.describe('AuthBottomSheet — Homepage hero', () => {
   test('clicking "Sign Up / Log In" opens the auth sheet', async ({ page }) => {
     await page.click('button:has-text("Sign Up / Log In")');
     await expect(page.locator('[role="dialog"][aria-label="Sign in to continue"]')).toBeVisible({ timeout: 5_000 });
-    await expect(page.locator('text=Sign in or create account.')).toBeVisible();
+    await expect(page.locator('h2', { hasText: 'Sign in.' })).toBeVisible();
   });
 
-  test('auth sheet shows [ACCOUNT] / SIGN IN OR CREATE eyebrow', async ({ page }) => {
+  test('auth sheet shows [ACCOUNT] / SIGN IN eyebrow', async ({ page }) => {
     await page.click('button:has-text("Sign Up / Log In")');
-    await expect(page.locator('text="[ACCOUNT] / SIGN IN OR CREATE"')).toBeVisible({ timeout: 5_000 });
+    await expect(page.locator('text="[ACCOUNT] / SIGN IN"')).toBeVisible({ timeout: 5_000 });
   });
 
-  test('auth sheet has +91 prefix and phone input', async ({ page }) => {
+  test('auth sheet has login, password and Google options', async ({ page }) => {
     await page.click('button:has-text("Sign Up / Log In")');
     const dialog = page.locator('[role="dialog"][aria-label="Sign in to continue"]');
-    await expect(dialog.locator('text=+91')).toBeVisible({ timeout: 5_000 });
-    await expect(dialog.locator('input[type="tel"]')).toBeVisible();
+    await expect(dialog.locator('input[autocomplete="username"]')).toBeVisible({ timeout: 5_000 });
+    await expect(dialog.locator('input[type="password"]')).toBeVisible();
+    await expect(dialog.locator('button', { hasText: 'Continue with Google' })).toBeVisible();
   });
 
-  test('auth sheet Send Code button is disabled with empty phone', async ({ page }) => {
+  test('auth sheet Sign In button is disabled with empty fields', async ({ page }) => {
     await page.click('button:has-text("Sign Up / Log In")');
     const sendBtn = page.locator('[role="dialog"][aria-label="Sign in to continue"] button[type="submit"]');
     await expect(sendBtn).toBeDisabled({ timeout: 5_000 });
@@ -77,50 +78,33 @@ test.describe('AuthBottomSheet — Homepage hero', () => {
     await expect(dialog).toHaveCSS('opacity', '0', { timeout: 3_000 });
   });
 
-  test('auth sheet "No password" disclaimer is shown', async ({ page }) => {
+  test('auth sheet switches to create-account mode', async ({ page }) => {
     await page.click('button:has-text("Sign Up / Log In")');
-    await expect(
-      page.locator('text=No password. New users are registered automatically.')
-    ).toBeVisible({ timeout: 5_000 });
-  });
-
-  test('auth sheet phone input accepts only digits', async ({ page }) => {
-    await page.click('button:has-text("Sign Up / Log In")');
-    const input = page.locator('[role="dialog"][aria-label="Sign in to continue"] input[type="tel"]');
-    await input.fill('abc98765def4321');
-    const value = await input.inputValue();
-    expect(value).toMatch(/^\d+$/);
+    const dialog = page.locator('[role="dialog"][aria-label="Sign in to continue"]');
+    await dialog.locator('button:has-text("Create an account")').click();
+    await expect(dialog.locator('h2', { hasText: 'Create your account.' })).toBeVisible();
+    await expect(dialog.locator('input[type="email"]')).toBeVisible();
   });
 
 });
 
-// ── AuthBottomSheet OTP step ──────────────────────────────────────────────────
+// ── AuthBottomSheet credentials step ──────────────────────────────────────────
 
-test.describe('AuthBottomSheet — OTP step UI', () => {
+test.describe('AuthBottomSheet — credentials step', () => {
 
-  test('entering 10 digits enables Send Code button', async ({ page }) => {
+  test('filling both fields enables Sign In', async ({ page }) => {
     await page.goto('/');
     await page.click('button:has-text("Sign Up / Log In")');
-    await page.locator('[role="dialog"][aria-label="Sign in to continue"] input[type="tel"]').fill('9876543210');
-    // Button may still say Loading… while MSG91 widget loads
-    const btn = page.locator('[role="dialog"][aria-label="Sign in to continue"] button[type="submit"]');
-    await page.waitForTimeout(500);
-    const label = await btn.textContent();
-    // Lenient: disabled is OK only if MSG91 hasn't loaded yet (not because of phone length)
-    expect(label).toMatch(/Send Code|Loading|Sending/i);
+    const dialog = page.locator('[role="dialog"][aria-label="Sign in to continue"]');
+    await dialog.locator('input[autocomplete="username"]').fill('someone@example.com');
+    await dialog.locator('input[type="password"]').fill('secret123');
+    await expect(dialog.locator('button[type="submit"]')).toBeEnabled();
   });
 
-  test('profile step shown in sheet for new users', async ({ page }) => {
-    // We can't complete OTP without real MSG91, but we can verify the
-    // profile step UI is registered in the component (step='profile' path)
-    // by checking the static structure renders the three step headings.
-    // This is a structural test — we trust the component logic is correct.
+  test('profile step is not shown before sign-in', async ({ page }) => {
     await page.goto('/');
     await page.click('button:has-text("Sign Up / Log In")');
-    // Step 1 heading is shown
-    await expect(page.locator('text=Sign in or create account.')).toBeVisible({ timeout: 5_000 });
-    // Step 2 & 3 are NOT shown yet
-    await expect(page.locator('text=Enter your code.')).not.toBeVisible();
+    await expect(page.locator('h2', { hasText: 'Sign in.' })).toBeVisible({ timeout: 5_000 });
     await expect(page.locator('text=One last step.')).not.toBeVisible();
   });
 

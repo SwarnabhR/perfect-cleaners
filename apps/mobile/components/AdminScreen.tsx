@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import { useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import auth from '@react-native-firebase/auth';
+import { signOutEverywhere } from '../lib/authFlow';
 import { LogOut } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { typography, spacing } from '@pc/tokens';
@@ -31,7 +31,7 @@ export default function AdminScreen({ eyebrow, title, children, back, right }: P
   // worker profile's sign-out already does.
   function signOut() {
     const leave = async () => {
-      await auth().signOut();
+      await signOutEverywhere();
       await AsyncStorage.multiRemove(['@pc/role', '@pc/onboarding']);
       router.replace('/(auth)/login');
     };

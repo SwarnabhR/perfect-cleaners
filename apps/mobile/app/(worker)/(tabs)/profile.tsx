@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Bell, Shield, HelpCircle, Star } from 'lucide-react-native';
 import auth from '@react-native-firebase/auth';
+import { signOutEverywhere } from '../../../lib/authFlow';
 import firestore from '@react-native-firebase/firestore';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { Worker } from '@pc/firebase';
@@ -46,7 +47,7 @@ export default function WorkerProfileTab() {
         onPress: async () => {
           try {
             await AsyncStorage.multiRemove(['@pc/onboarding', '@pc/role', '@pc/profile']);
-            await auth().signOut();
+            await signOutEverywhere();
             router.replace('/(auth)/login');
           } catch (err: any) {
             showDialog('Error', err?.message ?? 'Failed to sign out. Please try again.');

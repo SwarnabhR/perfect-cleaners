@@ -13,6 +13,7 @@ import Eyebrow from '@/components/ui/Eyebrow';
 import Icon from '@/components/ui/Icon';
 import StatusPill from '@/components/ui/StatusPill';
 import Avatar from '@/components/ui/Avatar';
+import { MIN_PASSWORD_LENGTH } from '@/lib/staff-email';
 
 type LiveWorker  = Worker  & { id: string };
 type LiveSociety = Society & { id: string };
@@ -71,12 +72,13 @@ function WorkerFormModal({
 }: {
   initial?: { name: string; phone: string };
   onClose: () => void;
-  onSave:  (name: string, phone: string) => Promise<void>;
+  onSave:  (name: string, phone: string, password?: string) => Promise<void>;
 }) {
   const [name,  setName]  = useState(initial?.name  ?? '');
   const [phone, setPhone] = useState(
     initial?.phone ? initial.phone.replace('+91', '').replace(/\D/g, '') : '',
   );
+  const [password, setPassword] = useState('');
   const [busy,  setBusy]  = useState(false);
   const [err,   setErr]   = useState('');
 
@@ -84,9 +86,10 @@ function WorkerFormModal({
     e.preventDefault();
     if (!name.trim()) { setErr('Name is required.'); return; }
     if (phone.replace(/\D/g, '').length !== 10) { setErr('Enter a valid 10-digit phone number.'); return; }
+    if (!initial && password.length < MIN_PASSWORD_LENGTH) { setErr(`Set a sign-in password of at least ${MIN_PASSWORD_LENGTH} characters.`); return; }
     setErr(''); setBusy(true);
     try {
-      await onSave(name.trim(), phone.replace(/\D/g, ''));
+      await onSave(name.trim(), phone.replace(/\D/g, ''), initial ? undefined : password);
       onClose();
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : 'Something went wrong.');
@@ -139,6 +142,21 @@ function WorkerFormModal({
               />
             </div>
           </div>
+
+          {!initial && (
+            <div>
+              <p style={monoLabel}>Sign-in password</p>
+              <input
+                type="text" autoComplete="off" value={password}
+                onChange={e => { setPassword(e.target.value); setErr(''); }}
+                placeholder={`At least ${MIN_PASSWORD_LENGTH} characters`}
+                style={inputStyle}
+              />
+              <p style={{ fontFamily: 'var(--pc-sans)', fontSize: 12, color: 'var(--pc-fg-4)', margin: '6px 0 0' }}>
+                The worker signs in to the app with this number and password.
+              </p>
+            </div>
+          )}
 
           {err && (
             <p style={{ fontFamily: 'var(--pc-sans)', fontSize: 13,
@@ -195,6 +213,33 @@ function WorkerDetailPanel({
   const [selectedIds, setSelectedIds] = useState<string[]>(initialIds);
   const [assigning,   setAssigning]   = useState(false);
   const [delConfirm,  setDelConfirm]  = useState(false);
+  const [newPassword, setNewPassword] = useState('');
+  const [pwBusy,      setPwBusy]      = useState(false);
+  const [pwMsg,       setPwMsg]       = useState<{ ok: boolean; text: string } | null>(null);
+
+  async function handleSetPassword() {
+    if (newPassword.length < MIN_PASSWORD_LENGTH) {
+      setPwMsg({ ok: false, text: `Use at least ${MIN_PASSWORD_LENGTH} characters.` });
+      return;
+    }
+    setPwBusy(true); setPwMsg(null);
+    try {
+      const token = await getAuth().currentUser?.getIdToken();
+      const res = await fetch('/api/admin/set-worker-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token ?? ''}` },
+        body: JSON.stringify({ uid: worker.id, password: newPassword }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error ?? 'Could not set password.');
+      setNewPassword('');
+      setPwMsg({ ok: true, text: `Saved. ${worker.name || 'The worker'} signs in with ${worker.phone} and this password.` });
+    } catch (e: unknown) {
+      setPwMsg({ ok: false, text: e instanceof Error ? e.message : 'Could not set password.' });
+    } finally {
+      setPwBusy(false);
+    }
+  }
 
   const dirty = selectedIds.length !== initialIds.length
     || selectedIds.some(id => !initialIds.includes(id));
@@ -308,6 +353,32 @@ function WorkerDetailPanel({
           </button>
         </div>
 
+        {/* Sign-in password */}
+        <div>
+          <p style={monoLabel}>Sign-in password</p>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input
+              type="text" autoComplete="off" value={newPassword}
+              onChange={e => { setNewPassword(e.target.value); setPwMsg(null); }}
+              placeholder={`New password (${MIN_PASSWORD_LENGTH}+ characters)`}
+              style={{ flex: 1, boxSizing: 'border-box', padding: '9px 12px', background: 'var(--pc-card-hi)',
+                border: '1px solid var(--pc-line)', borderRadius: 8, color: 'var(--pc-fg)',
+                fontFamily: 'var(--pc-sans)', fontSize: 13, outline: 'none' }}
+            />
+            <button type="button" onClick={handleSetPassword} disabled={pwBusy || !newPassword} style={{
+              padding: '9px 16px', borderRadius: 8, background: 'var(--pc-warm)', border: 'none',
+              fontFamily: 'var(--pc-sans)', fontSize: 13, fontWeight: 600, color: 'var(--pc-ink)',
+              cursor: pwBusy || !newPassword ? 'not-allowed' : 'pointer', opacity: pwBusy || !newPassword ? 0.5 : 1,
+            }}>
+              {pwBusy ? 'Saving…' : 'Set'}
+            </button>
+          </div>
+          {pwMsg && (
+            <p style={{ fontFamily: 'var(--pc-sans)', fontSize: 12, margin: '6px 0 0',
+              color: pwMsg.ok ? 'var(--pc-success)' : 'var(--pc-danger)' }}>{pwMsg.text}</p>
+          )}
+        </div>
+
         {/* Actions */}
         <div style={{ display: 'flex', gap: 8 }}>
           <button type="button" onClick={onEdit} style={{
@@ -391,7 +462,7 @@ export default function WorkersPage() {
     return getAuth().currentUser?.getIdToken() ?? '';
   }
 
-  async function handleSaveWorker(name: string, phone: string, workerId?: string) {
+  async function handleSaveWorker(name: string, phone: string, workerId?: string, password?: string) {
     if (workerId) {
       // Edit existing — update name and phone in-place
       await updateDoc(doc(db, 'workers', workerId), {
@@ -405,7 +476,7 @@ export default function WorkersPage() {
     const res = await fetch('/api/admin/create-worker', {
       method:  'POST',
       headers: { 'Content-Type': 'application/json' },
-      body:    JSON.stringify({ name, phone, idToken }),
+      body:    JSON.stringify({ name, phone, idToken, password }),
     });
     const json = await res.json();
     if (!res.ok) throw new Error(json.error ?? 'Failed to add worker.');
@@ -615,7 +686,7 @@ export default function WorkersPage() {
       {addOpen && (
         <WorkerFormModal
           onClose={() => setAddOpen(false)}
-          onSave={(name, phone) => handleSaveWorker(name, phone)}
+          onSave={(name, phone, password) => handleSaveWorker(name, phone, undefined, password)}
         />
       )}
 

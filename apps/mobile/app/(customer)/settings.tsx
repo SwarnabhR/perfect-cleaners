@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import auth from '@react-native-firebase/auth';
+import { signOutEverywhere } from '../../lib/authFlow';
 import firestore from '@react-native-firebase/firestore';
 import { spacing } from '@pc/tokens';
 import { ScreenHeader, Group, Row, SwitchRow } from '../../components/RowGroup';
@@ -63,7 +64,7 @@ export default function SettingsScreen() {
         onPress: async () => {
           try {
             await AsyncStorage.multiRemove(['@pc/onboarding', '@pc/role', '@pc/profile', PREF_KEY]);
-            await auth().signOut();
+            await signOutEverywhere();
             router.replace('/(auth)/login');
           } catch (err: any) {
             Alert.alert('Error', err?.message || 'Failed to sign out. Please try again.');

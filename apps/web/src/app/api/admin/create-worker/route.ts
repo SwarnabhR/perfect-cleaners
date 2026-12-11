@@ -4,10 +4,11 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { adminAuth, adminFirestore } from '@/lib/firebase/admin';
 import { requireAdmin } from '@/lib/admin-server-auth';
 import { writeAdminAudit } from '@/lib/admin-audit';
+import { MIN_PASSWORD_LENGTH, staffEmailFor } from '@/lib/staff-email';
 
 export async function POST(req: NextRequest) {
   try {
-    const { name, phone, idToken } = await req.json();
+    const { name, phone, idToken, password } = await req.json();
 
     if (!name?.trim() || !phone || !idToken) {
       return NextResponse.json({ error: 'name, phone, and idToken are required.' }, { status: 400 });
@@ -18,6 +19,10 @@ export async function POST(req: NextRequest) {
     // rejection surfaced to the admin as a bare "TOO_SHORT".
     if (!/^[6-9]\d{9}$/.test(digits)) {
       return NextResponse.json({ error: 'Phone must be a 10-digit Indian mobile number starting with 6, 7, 8 or 9.' }, { status: 400 });
+    }
+
+    if (password !== undefined && (typeof password !== 'string' || password.length < MIN_PASSWORD_LENGTH)) {
+      return NextResponse.json({ error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters.` }, { status: 400 });
     }
 
     const admin = await requireAdmin(`Bearer ${idToken}`, ['operations']);
@@ -36,6 +41,13 @@ export async function POST(req: NextRequest) {
       } else {
         throw e;
       }
+    }
+
+    // Workers sign in with phone number + password; Firebase password accounts
+    // need an email, so a phone-only account gets a placeholder staff address.
+    if (typeof password === 'string') {
+      const user = await adminAuth().getUser(uid);
+      await adminAuth().updateUser(uid, { email: user.email ?? staffEmailFor(uid), password });
     }
 
     const db = adminFirestore();

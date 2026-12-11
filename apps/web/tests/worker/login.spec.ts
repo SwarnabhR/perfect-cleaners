@@ -12,38 +12,29 @@ test.describe('Worker Login', () => {
     await expect(page.locator('h1')).toContainText('Worker sign in.');
   });
 
-  test('shows +91 prefix and phone input', async ({ page }) => {
-    await expect(page.locator('text=+91')).toBeVisible();
-    await expect(page.locator('input[type="tel"]')).toBeVisible();
-    await expect(page.locator('input[placeholder="98765 43210"]')).toBeVisible();
+  test('shows login and password inputs', async ({ page }) => {
+    await expect(page.locator('input[autocomplete="username"]')).toBeVisible();
+    await expect(page.locator('input[type="password"]')).toBeVisible();
   });
 
-  test('Send Code button is disabled with short phone number', async ({ page }) => {
+  test('Sign in button is disabled until both fields are filled', async ({ page }) => {
     const btn = page.locator('button[type="submit"]');
-    // With empty input, button is disabled (phone.length < 10)
     await expect(btn).toBeDisabled();
+    await page.fill('input[autocomplete="username"]', '9876543210');
+    await expect(btn).toBeDisabled();
+    await page.fill('input[type="password"]', 'secret123');
+    await expect(btn).toBeEnabled();
   });
 
-  test('Send Code button enables after 10 digits', async ({ page }) => {
-    await page.fill('input[type="tel"]', '9876543210');
-    const btn = page.locator('button[type="submit"]');
-    // May still show Loading… while MSG91 widget loads, but should not be
-    // disabled due to phone length
-    await expect(btn).not.toHaveAttribute('disabled', { timeout: 500 }).catch(() => {});
+  test('wrong credentials show an error and stay on the page', async ({ page }) => {
+    await page.fill('input[autocomplete="username"]', '9000000001');
+    await page.fill('input[type="password"]', 'definitely-wrong');
+    await page.click('button[type="submit"]');
+    await expect(page.locator('text=Incorrect login or password.')).toBeVisible({ timeout: 20_000 });
+    expect(page.url()).toContain('/worker/login');
   });
 
-  test('only accepts digits in phone field', async ({ page }) => {
-    await page.fill('input[type="tel"]', 'abc1234def5678');
-    const value = await page.inputValue('input[type="tel"]');
-    expect(value).toMatch(/^\d+$/);
-  });
-
-  test('shows OTP step after send (requires MSG91 widget)', async ({ page }) => {
-    // This test only verifies step transition UI is wired correctly.
-    // We cannot trigger real OTP without the MSG91 widget loading.
-    const step1Heading = page.locator('h1', { hasText: 'Worker sign in.' });
-    await expect(step1Heading).toBeVisible();
-    // Step 2 heading should not be visible yet
+  test('no OTP step exists', async ({ page }) => {
     await expect(page.locator('h1', { hasText: 'Enter your code.' })).not.toBeVisible();
   });
 
@@ -53,11 +44,8 @@ test.describe('Worker Login', () => {
       test.skip(true, 'TEST_WORKER_UID not set');
       return;
     }
-    // If already signed in via storageState, /worker/login redirects to dashboard
     await page.goto('/worker/login');
-    // Small wait — auth listener fires and redirects
     await page.waitForTimeout(2_000);
-    // Should either stay on login (not auth'd) or redirect to dashboard
     const url = page.url();
     expect(url).toMatch(/worker\/login|worker\/dashboard/);
   });

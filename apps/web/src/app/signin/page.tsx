@@ -2,16 +2,18 @@
 
 import { Suspense, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { signInWithCustomToken, setPersistence, browserLocalPersistence } from 'firebase/auth';
+import { setPersistence, browserLocalPersistence, type UserCredential } from 'firebase/auth';
 import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import LogoMark from '@/components/ui/LogoMark';
 import { auth, db } from '@pc/firebase';
-import OtpInput from '@/components/ui/OtpInput';
 import { useCustomerAuth } from '@/lib/auth/CustomerAuthContext';
-import { useMsg91 } from '@/lib/auth/useMsg91';
+import {
+  MIN_PASSWORD_LENGTH, authErrorMessage, sendReset, signInWithGoogle, signInWithIdentifier, signUpWithEmail,
+} from '@/lib/auth/passwordSignIn';
 import { toErrMsg } from '@/lib/api-error';
 
-type Step = 'phone' | 'otp' | 'profile';
+type Step = 'credentials' | 'profile';
+type Mode = 'signin' | 'signup';
 
 // ─── Shared UI atoms ──────────────────────────────────────────────────────────
 
@@ -47,93 +49,71 @@ function SignInContent() {
   const searchParams = useSearchParams();
   const { user, loading } = useCustomerAuth();
 
-  const [step,      setStep]      = useState<Step>('phone');
-  const [phone,     setPhone]     = useState('');
-  const [otp,       setOtp]       = useState('');
-  const [firstName, setFirstName] = useState('');
-  const [lastName,  setLastName]  = useState('');
-  const [email,     setEmail]     = useState('');
-  const [busy,      setBusy]      = useState(false);
-  const [error,     setError]     = useState('');
-  const [countdown, setCountdown] = useState(0);
-  const [resolving, setResolving] = useState(false);
+  const [step,       setStep]       = useState<Step>('credentials');
+  const [mode,       setMode]       = useState<Mode>('signin');
+  const [identifier, setIdentifier] = useState('');
+  const [password,   setPassword]   = useState('');
+  const [phone,      setPhone]      = useState('');
+  const [firstName,  setFirstName]  = useState('');
+  const [lastName,   setLastName]   = useState('');
+  const [busy,       setBusy]       = useState(false);
+  const [error,      setError]      = useState('');
+  const [notice,     setNotice]     = useState('');
+  const [resolving,  setResolving]  = useState(false);
 
-  const { ready, configured, loadError }  = useMsg91();
   const redirectTo = searchParams.get('from') ?? '/account';
 
-  const widgetError = !configured
-    ? 'Verification service is not configured. Please add NEXT_PUBLIC_MSG91_WIDGET_ID and NEXT_PUBLIC_MSG91_WIDGET_TOKEN.'
-    : loadError
-      ? 'OTP verification service could not load. Refresh or contact support.'
-      : '';
-
   // Skip login if already signed in (and profile is complete).
-  // Gated on `resolving` so this doesn't fire mid-verification: signInWithCustomToken
-  // updates `user` via the auth-state listener before our own getDoc-based profile
-  // check below has a chance to set step to 'profile', which would otherwise redirect
-  // brand-new customers away before their profile (and Firestore doc) is ever created.
+  // Gated on `resolving` so this doesn't fire mid-sign-in: the auth-state
+  // listener updates `user` before our own getDoc-based profile check below
+  // has a chance to set step to 'profile', which would otherwise redirect
+  // brand-new customers away before their profile (and Firestore doc) exists.
   useEffect(() => {
     if (!loading && user && step !== 'profile' && !resolving) router.replace(redirectTo);
   }, [user, loading, redirectTo, router, step, resolving]);
 
-  // Resend countdown
-  useEffect(() => {
-    if (countdown <= 0) return;
-    const t = setTimeout(() => setCountdown(c => c - 1), 1000);
-    return () => clearTimeout(t);
-  }, [countdown]);
-
-  function handleSendCode(e: React.FormEvent) {
-    e.preventDefault();
-    if (!ready || !window.sendOtp) { setError('Verification service is loading. Please wait and try again.'); return; }
-    setError(''); setBusy(true);
-    window.sendOtp(
-      `91${phone}`,
-      ()         => { setStep('otp'); setCountdown(60); setBusy(false); },
-      (err) => { setError(err?.message ?? 'Failed to send code.'); setBusy(false); },
-    );
+  async function run(signIn: () => Promise<UserCredential>) {
+    setError(''); setNotice(''); setBusy(true); setResolving(true);
+    try {
+      await setPersistence(auth, browserLocalPersistence);
+      const cred = await signIn();
+      const snap = await getDoc(doc(db, 'customers', cred.user.uid));
+      if (snap.exists() && snap.data().name && snap.data().phone) {
+        router.replace(redirectTo);
+      } else {
+        const [first = '', ...rest] = (cred.user.displayName ?? '').split(' ');
+        setFirstName(first); setLastName(rest.join(' '));
+        setPhone((cred.user.phoneNumber ?? '').replace(/^\+91/, ''));
+        setBusy(false);
+        setStep('profile');
+      }
+    } catch (err) {
+      setError(authErrorMessage(err));
+      setBusy(false);
+    } finally {
+      setResolving(false);
+    }
   }
 
-  function handleVerify(e: React.FormEvent) {
+  function handleCredentials(e: React.FormEvent) {
     e.preventDefault();
-    if (otp.length < 4 || !window.verifyOtp) return;
-    setError(''); setBusy(true);
-    window.verifyOtp(
-      otp,
-      async (data) => {
-        const msg91Token =
-          typeof data === 'string'
-            ? data
-            : (data?.['access-token'] ?? data?.accessToken ?? data?.token ?? data?.message);
-        if (!msg91Token) { console.error('[Auth] verifyOtp unexpected data shape:', JSON.stringify(data)); setError('No token returned. Please try again.'); setBusy(false); return; }
-        setResolving(true);
-        try {
-          const res  = await fetch('/api/auth/verify-otp', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ phone, msg91Token }),
-          });
-          const json = await res.json();
-          if (!res.ok) throw new Error(json.error);
-          await setPersistence(auth, browserLocalPersistence);
-          const cred = await signInWithCustomToken(auth, json.token);
+    if (busy) return;
+    if (mode === 'signup' && !identifier.includes('@')) { setError('Enter your email address.'); return; }
+    if (mode === 'signup' && password.length < MIN_PASSWORD_LENGTH) { setError(`Choose a password of at least ${MIN_PASSWORD_LENGTH} characters.`); return; }
+    void run(() => (mode === 'signup' ? signUpWithEmail(identifier, password) : signInWithIdentifier(identifier, password)));
+  }
 
-          // Check if customer doc already exists with name + email
-          const snap = await getDoc(doc(db, 'customers', cred.user.uid));
-          if (snap.exists() && snap.data().name && snap.data().email) {
-            router.replace(redirectTo);
-          } else {
-            setBusy(false);
-            setStep('profile');
-          }
-        } catch (err) {
-          setError(toErrMsg(err, 'Sign-in failed. Please try again.'));
-          setBusy(false);
-        } finally {
-          setResolving(false);
-        }
-      },
-      (err) => { setError(err?.message ?? 'Incorrect code.'); setOtp(''); setBusy(false); },
-    );
+  async function handleForgot() {
+    if (!identifier.includes('@')) { setError('Enter your email above to get a reset link.'); return; }
+    setError(''); setBusy(true);
+    try {
+      await sendReset(identifier);
+      setNotice(`If an account exists for ${identifier.trim()}, a reset link is on its way.`);
+    } catch (err) {
+      setError(authErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function handleProfile(e: React.FormEvent) {
@@ -141,14 +121,13 @@ function SignInContent() {
     if (!user) return;
     const trimFirst = firstName.trim();
     const trimLast  = lastName.trim();
-    const trimEmail = email.trim();
     if (!trimFirst || !trimLast) { setError('Name is required.'); return; }
-    if (trimEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimEmail)) { setError('Enter a valid email address.'); return; }
+    if (!/^[6-9]\d{9}$/.test(phone)) { setError('Enter a 10-digit mobile number starting with 6, 7, 8 or 9.'); return; }
     setError(''); setBusy(true);
     try {
       await setDoc(doc(db, 'customers', user.uid), {
         name:  `${trimFirst} ${trimLast}`,
-        ...(trimEmail && { email: trimEmail }),
+        ...(user.email && { email: user.email }),
         phone: `+91${phone}`,
         vehicles:  [],
         createdAt: serverTimestamp(),
@@ -158,15 +137,6 @@ function SignInContent() {
       setError(toErrMsg(err, 'Could not save profile. Please try again.'));
       setBusy(false);
     }
-  }
-
-  function handleResend() {
-    if (countdown > 0 || !window.retryOtp) return;
-    setOtp(''); setError('');
-    window.retryOtp(null,
-      ()         => setCountdown(60),
-      (err) => setError(err?.message ?? 'Could not resend.'),
-    );
   }
 
   if (loading) return null;
@@ -207,77 +177,64 @@ function SignInContent() {
           </span>
         </div>
 
-        {step === 'phone' && (
-          <form onSubmit={handleSendCode}>
+        {step === 'credentials' && (
+          <form onSubmit={handleCredentials}>
             <p style={{ fontFamily: 'var(--pc-mono)', fontSize: 10, letterSpacing: '0.1em', textTransform: 'uppercase', color: 'var(--pc-fg-3)', marginBottom: 12 }}>
-              [ACCOUNT] / SIGN IN OR CREATE
+              {mode === 'signup' ? '[ACCOUNT] / CREATE' : '[ACCOUNT] / SIGN IN'}
             </p>
             <h1 style={{ fontFamily: 'var(--pc-serif)', fontSize: 32, fontWeight: 400, color: 'var(--pc-fg)', letterSpacing: '-0.02em', lineHeight: 1.05, marginBottom: 10 }}>
-              Sign in or create{' '}account.
+              {mode === 'signup' ? 'Create your account.' : 'Sign in.'}
             </h1>
             <p style={{ fontFamily: 'var(--pc-sans)', fontSize: 13, color: 'var(--pc-fg-3)', marginBottom: 28, lineHeight: 1.6 }}>
-              Enter your mobile number. We’ll send a one-time code — no password needed. New here? Your account is created automatically.
+              {mode === 'signup'
+                ? 'Use your email and a password, or continue with Google.'
+                : 'Use your email or mobile number and password, or continue with Google.'}
             </p>
 
-            <FieldLabel>Mobile number</FieldLabel>
-            <div style={{ display: 'flex' }}>
-              <span style={{
-                display: 'flex', alignItems: 'center',
-                padding: '12px 12px 12px 14px',
-                background: 'var(--pc-card)',
-                border: '1px solid var(--pc-line)', borderRight: 'none',
-                borderRadius: 'var(--pc-radius-sm) 0 0 var(--pc-radius-sm)',
-                fontFamily: 'var(--pc-mono)', fontSize: 13,
-                color: 'var(--pc-fg-3)', userSelect: 'none', flexShrink: 0,
-              }}>+91</span>
-              <input
-                type="tel" inputMode="numeric" maxLength={10}
-                placeholder="98765 43210" value={phone}
-                onChange={e => { setPhone(e.target.value.replace(/\D/g, '')); setError(''); }}
-                required autoFocus
-                style={{ ...inputBase, borderRadius: '0 var(--pc-radius-sm) var(--pc-radius-sm) 0', flex: 1 }}
-              />
-            </div>
-            <ErrorMsg msg={error || widgetError} />
-            <button type="submit" disabled={busy || phone.length < 10 || !ready} style={primaryBtn}>
-              {busy ? 'Sending…' : !ready ? 'Loading…' : 'Send Code →'}
-            </button>
-          </form>
-        )}
-
-        {step === 'otp' && (
-          <form onSubmit={handleVerify}>
-            <p style={{ fontFamily: 'var(--pc-mono)', fontSize: 10, letterSpacing: '0.1em', textTransform: 'uppercase', color: 'var(--pc-fg-3)', marginBottom: 12 }}>
-              [ACCOUNT] / VERIFY
-            </p>
-            <h1 style={{ fontFamily: 'var(--pc-serif)', fontSize: 32, fontWeight: 400, color: 'var(--pc-fg)', letterSpacing: '-0.02em', lineHeight: 1.05, marginBottom: 8 }}>
-              Enter your code.
-            </h1>
-            <p style={{ fontFamily: 'var(--pc-sans)', fontSize: 13, color: 'var(--pc-fg-3)', marginBottom: 32, lineHeight: 1.5 }}>
-              Sent to +91 {phone.slice(0, 5)} {phone.slice(5)}
-            </p>
-
-            <FieldLabel>4-digit code</FieldLabel>
-            <OtpInput length={4} value={otp} onChange={v => { setOtp(v); setError(''); }} disabled={busy} />
+            <FieldLabel>{mode === 'signup' ? 'Email address' : 'Email or mobile number'}</FieldLabel>
+            <input
+              type={mode === 'signup' ? 'email' : 'text'} autoComplete={mode === 'signup' ? 'email' : 'username'}
+              placeholder={mode === 'signup' ? 'rahul@example.com' : 'rahul@example.com or 98765 43210'} value={identifier}
+              onChange={e => { setIdentifier(e.target.value); setError(''); }}
+              required autoFocus
+              style={{ ...inputBase, marginBottom: 16 }}
+            />
+            <FieldLabel>Password</FieldLabel>
+            <input
+              type="password" autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+              placeholder={mode === 'signup' ? `At least ${MIN_PASSWORD_LENGTH} characters` : ''} value={password}
+              onChange={e => { setPassword(e.target.value); setError(''); }}
+              required style={inputBase}
+            />
             <ErrorMsg msg={error} />
+            {notice && <p style={{ fontFamily: 'var(--pc-sans)', fontSize: 13, color: 'var(--pc-fg-2)', marginTop: 8, lineHeight: 1.5 }}>{notice}</p>}
+            <button type="submit" disabled={busy || !identifier.trim() || !password} style={primaryBtn}>
+              {busy ? 'Please wait…' : mode === 'signup' ? 'Create Account →' : 'Sign In →'}
+            </button>
 
-            <button type="submit" disabled={busy || otp.length < 4} style={primaryBtn}>
-              {busy ? 'Verifying…' : 'Verify →'}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, margin: '20px 0' }}>
+              <span style={{ flex: 1, height: 1, background: 'var(--pc-line)' }} />
+              <span style={{ fontFamily: 'var(--pc-mono)', fontSize: 10, letterSpacing: '0.1em', color: 'var(--pc-fg-4)' }}>OR</span>
+              <span style={{ flex: 1, height: 1, background: 'var(--pc-line)' }} />
+            </div>
+            <button type="button" onClick={() => void run(signInWithGoogle)} disabled={busy} style={{
+              width: '100%', padding: '13px 24px', background: 'transparent',
+              color: 'var(--pc-fg)', border: '1px solid var(--pc-line-strong)', borderRadius: 999,
+              fontFamily: 'var(--pc-sans)', fontSize: 13, fontWeight: 600,
+              letterSpacing: '0.06em', textTransform: 'uppercase', cursor: busy ? 'not-allowed' : 'pointer',
+            }}>
+              Continue with Google
             </button>
 
             <div style={{ marginTop: 20, textAlign: 'center' }}>
-              {countdown > 0 ? (
-                <span style={{ fontFamily: 'var(--pc-sans)', fontSize: 13, color: 'var(--pc-fg-3)' }}>
-                  Resend in {countdown}s
-                </span>
-              ) : (
-                <button type="button" onClick={handleResend} style={{ background: 'none', border: 'none', cursor: 'pointer', fontFamily: 'var(--pc-sans)', fontSize: 13, color: 'var(--pc-fg-2)', textDecoration: 'underline', textUnderlineOffset: 3 }}>
-                  Resend code
+              <button type="button" onClick={() => { setMode(m => (m === 'signin' ? 'signup' : 'signin')); setPassword(''); setError(''); setNotice(''); }} style={{ background: 'none', border: 'none', cursor: 'pointer', fontFamily: 'var(--pc-sans)', fontSize: 13, color: 'var(--pc-fg-2)', textDecoration: 'underline', textUnderlineOffset: 3 }}>
+                {mode === 'signin' ? 'Create an account' : 'I already have an account'}
+              </button>
+              {mode === 'signin' && (
+                <button type="button" onClick={handleForgot} disabled={busy} style={{ background: 'none', border: 'none', cursor: 'pointer', fontFamily: 'var(--pc-sans)', fontSize: 13, color: 'var(--pc-fg-4)', marginLeft: 20, textDecoration: 'underline', textUnderlineOffset: 3 }}>
+                  Forgot password
                 </button>
               )}
-              <button type="button" onClick={() => { setStep('phone'); setOtp(''); setError(''); }} style={{ background: 'none', border: 'none', cursor: 'pointer', fontFamily: 'var(--pc-sans)', fontSize: 13, color: 'var(--pc-fg-4)', marginLeft: 20, textDecoration: 'underline', textUnderlineOffset: 3 }}>
-                Change number
-              </button>
             </div>
           </form>
         )}
@@ -291,7 +248,7 @@ function SignInContent() {
               One last step.
             </h1>
             <p style={{ fontFamily: 'var(--pc-sans)', fontSize: 13, color: 'var(--pc-fg-3)', marginBottom: 28, lineHeight: 1.6 }}>
-              Tell us your name and email to complete your account.
+              Tell us your name and mobile number to complete your account.
             </p>
 
             <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
@@ -315,18 +272,30 @@ function SignInContent() {
               </div>
             </div>
 
-            <FieldLabel>Email address</FieldLabel>
-            <input
-              type="email" autoComplete="email" inputMode="email"
-              placeholder="rahul@example.com (optional)" value={email}
-              onChange={e => { setEmail(e.target.value); setError(''); }}
-              style={{ ...inputBase, marginBottom: 0 }}
-            />
+            <FieldLabel>Mobile number</FieldLabel>
+            <div style={{ display: 'flex' }}>
+              <span style={{
+                display: 'flex', alignItems: 'center',
+                padding: '12px 12px 12px 14px',
+                background: 'var(--pc-card)',
+                border: '1px solid var(--pc-line)', borderRight: 'none',
+                borderRadius: 'var(--pc-radius-sm) 0 0 var(--pc-radius-sm)',
+                fontFamily: 'var(--pc-mono)', fontSize: 13,
+                color: 'var(--pc-fg-3)', userSelect: 'none', flexShrink: 0,
+              }}>+91</span>
+              <input
+                type="tel" inputMode="numeric" maxLength={10} autoComplete="tel-national"
+                placeholder="98765 43210" value={phone}
+                onChange={e => { setPhone(e.target.value.replace(/\D/g, '')); setError(''); }}
+                required
+                style={{ ...inputBase, borderRadius: '0 var(--pc-radius-sm) var(--pc-radius-sm) 0', flex: 1 }}
+              />
+            </div>
 
             <ErrorMsg msg={error} />
             <button
               type="submit"
-              disabled={busy || !firstName.trim() || !lastName.trim()}
+              disabled={busy || !firstName.trim() || !lastName.trim() || phone.length < 10}
               style={primaryBtn}
             >
               {busy ? 'Saving…' : 'Create Account →'}

@@ -9,32 +9,41 @@ test.describe('Customer Sign In', () => {
 
   test('renders branding and heading', async ({ page }) => {
     await expect(page.locator('text=Perfect Cleaners')).toBeVisible();
-    await expect(page.locator('h1')).toContainText('Sign in or create');
+    await expect(page.locator('h1')).toContainText('Sign in.');
   });
 
-  test('shows [ACCOUNT] / SIGN IN OR CREATE eyebrow', async ({ page }) => {
-    // Quoted text= does an exact match; the unquoted substring version also
-    // matched the "Sign in or create account." h1 (case-insensitive substring),
-    // causing a strict-mode violation (2 elements).
-    await expect(page.locator('text="[ACCOUNT] / SIGN IN OR CREATE"')).toBeVisible();
+  test('shows [ACCOUNT] / SIGN IN eyebrow', async ({ page }) => {
+    await expect(page.locator('text="[ACCOUNT] / SIGN IN"')).toBeVisible();
   });
 
-  test('shows +91 prefix and phone input', async ({ page }) => {
-    await expect(page.locator('text=+91')).toBeVisible();
-    await expect(page.locator('input[type="tel"]')).toBeVisible();
-    await expect(page.locator('input[placeholder="98765 43210"]')).toBeVisible();
+  test('shows login, password and Google options', async ({ page }) => {
+    await expect(page.locator('input[autocomplete="username"]')).toBeVisible();
+    await expect(page.locator('input[type="password"]')).toBeVisible();
+    await expect(page.locator('button', { hasText: 'Continue with Google' })).toBeVisible();
   });
 
-  test('Send Code button is disabled with fewer than 10 digits', async ({ page }) => {
-    await expect(page.locator('button[type="submit"]')).toBeDisabled();
-    await page.fill('input[type="tel"]', '98765');
-    await expect(page.locator('button[type="submit"]')).toBeDisabled();
+  test('Sign In button is disabled until both fields are filled', async ({ page }) => {
+    const btn = page.locator('button[type="submit"]');
+    await expect(btn).toBeDisabled();
+    await page.fill('input[autocomplete="username"]', 'someone@example.com');
+    await expect(btn).toBeDisabled();
+    await page.fill('input[type="password"]', 'secret123');
+    await expect(btn).toBeEnabled();
   });
 
-  test('only accepts digits in phone field', async ({ page }) => {
-    await page.fill('input[type="tel"]', 'abc12def34xyz56789');
-    const value = await page.inputValue('input[type="tel"]');
-    expect(value).toMatch(/^\d+$/);
+  test('switches to create-account mode and back', async ({ page }) => {
+    await page.click('button:has-text("Create an account")');
+    await expect(page.locator('h1')).toContainText('Create your account.');
+    await expect(page.locator('input[type="email"]')).toBeVisible();
+    await page.click('button:has-text("I already have an account")');
+    await expect(page.locator('h1')).toContainText('Sign in.');
+  });
+
+  test('wrong credentials show an error', async ({ page }) => {
+    await page.fill('input[autocomplete="username"]', 'nobody-pw-test@example.com');
+    await page.fill('input[type="password"]', 'definitely-wrong');
+    await page.click('button[type="submit"]');
+    await expect(page.locator('text=Incorrect login or password.')).toBeVisible({ timeout: 20_000 });
   });
 
   test('shows terms disclaimer at bottom', async ({ page }) => {
@@ -42,8 +51,7 @@ test.describe('Customer Sign In', () => {
     await expect(page.locator('text=privacy policy')).toBeVisible();
   });
 
-  test('OTP step heading is not shown until phone is submitted', async ({ page }) => {
-    await expect(page.locator('h1', { hasText: 'Enter your code.' })).not.toBeVisible();
+  test('profile step is not shown before sign-in', async ({ page }) => {
     await expect(page.locator('h1', { hasText: 'One last step.' })).not.toBeVisible();
   });
 
@@ -58,7 +66,7 @@ test.describe('Customer Sign In', () => {
 
   test('from param is preserved in the redirect URL', async ({ page }) => {
     await page.goto('/signin?from=/account/wallet');
-    await expect(page.locator('h1')).toContainText('Sign in or create');
+    await expect(page.locator('h1')).toContainText('Sign in.');
   });
 
 });
@@ -66,9 +74,9 @@ test.describe('Customer Sign In', () => {
 // ── New-account creation (fresh UID, not the shared test identity) ────────────
 //
 // The literal "One last step." profile-creation form (SignInContent's
-// step==='profile') is only ever reached from inside handleVerify's live
-// MSG91 success callback — a page reload always resets local step state back
-// to 'phone', and the page's own effect (`if (!loading && user && step !==
+// step==='profile') is only ever reached from inside the page's own sign-in
+// handler — a page reload always resets local step state back
+// to 'credentials', and the page's own effect (`if (!loading && user && step !==
 // 'profile') router.replace(redirectTo)`) immediately redirects a signed-in
 // user away before that step could ever render post-reload. So the token
 // bypass (which works by sign-in + reload) cannot drive that specific form,

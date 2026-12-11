@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import auth from '@react-native-firebase/auth';
+import { signOutEverywhere } from '../../../lib/authFlow';
 import firestore from '@react-native-firebase/firestore';
 import {
   Car, MapPin, CreditCard, Bell, Shield,
@@ -58,7 +59,7 @@ export default function ProfileTab() {
   async function handleSignOut() {
     try {
       await AsyncStorage.multiRemove(['@pc/onboarding', '@pc/role', '@pc/profile']);
-      await auth().signOut();
+      await signOutEverywhere();
     } catch {}
     router.replace('/(auth)/login');
   }

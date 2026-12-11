@@ -32,6 +32,19 @@ service cloud.firestore {
     function canSupport() { return hasAdminRole('support'); }
     function canViewCustomerData() { return canOperate() || canBill() || canSupport(); }
 
+    // Phone-auth users carry a verified number in their token. Email/password
+    // and Google users don't, so for them the number on their own customer
+    // profile stands in (it is self-entered, not SMS-verified).
+    function tokenPhone() {
+      return request.auth.token.get('phone_number', null);
+    }
+    function callerPhoneIs(phone) {
+      return tokenPhone() != null
+        ? phone == tokenPhone()
+        : exists(/databases/$(database)/documents/customers/$(request.auth.uid))
+          && phone == get(/databases/$(database)/documents/customers/$(request.auth.uid)).data.phone;
+    }
+
     function isOwner(uid) {
       return isSignedIn() && request.auth.uid == uid;
     }
@@ -78,8 +91,11 @@ service cloud.firestore {
     // ── Customers ─────────────────────────────────────────────────────────────
     match /customers/{userId} {
       allow read: if isOwner(userId) || canViewCustomerData();
-      allow create: if canOperate() || (isOwner(userId)
-        && request.resource.data.phone == request.auth.token.phone_number);
+      allow create: if canOperate() || (isOwner(userId) && (
+        tokenPhone() != null
+          ? request.resource.data.phone == tokenPhone()
+          : request.resource.data.phone is string
+            && request.resource.data.phone.matches('^[+]91[6-9][0-9]{9}$')));
       // Financial, referral and service-status fields are company-managed.
       // Customers may change only their contact/profile preferences.
       allow update: if canOperate() || (isOwner(userId)
@@ -170,7 +186,7 @@ service cloud.firestore {
         ])
         && request.resource.data.status == 'pending'
         && request.resource.data.paymentStatus == 'pending'
-        && request.resource.data.customerPhone == request.auth.token.phone_number
+        && callerPhoneIs(request.resource.data.customerPhone)
         && request.resource.data.customerName is string
         && request.resource.data.customerName.size() <= 100
         && request.resource.data.serviceIds is list

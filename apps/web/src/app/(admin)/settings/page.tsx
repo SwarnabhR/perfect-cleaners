@@ -37,9 +37,9 @@ function Toggle({ checked, onChange }: { checked: boolean; onChange: () => void 
 
 // ─── App sign-in phone ────────────────────────────────────────────────────────
 //
-// The mobile app signs everyone in with phone + OTP. This links the signed-in
-// admin's phone to this same account, so OTP in the app lands on it (and on
-// its admin role) instead of creating a separate customer account.
+// The mobile app accepts a phone number as a login (with the account's
+// password, via /api/auth/password-login). This links the signed-in admin's
+// phone to this same account, so a phone login lands on it and its admin role.
 
 function AppSignInCard() {
   const [current, setCurrent] = useState<string | null>(null);
@@ -63,7 +63,7 @@ function AppSignInCard() {
       await auth.currentUser?.reload();
       setCurrent(data.phone ?? null);
       setPhone('');
-      setMsg({ ok: true, text: 'Linked. Sign in to the app with this number and the SMS code.' });
+      setMsg({ ok: true, text: 'Linked. You can now sign in to the app with this number and your admin password.' });
     } catch (e) {
       setMsg({ ok: false, text: e instanceof Error ? e.message : 'Could not link phone.' });
     } finally {
@@ -76,7 +76,7 @@ function AppSignInCard() {
     <Card>
       <Eyebrow style={{ display: 'block', marginBottom: 8 }}>APP SIGN-IN</Eyebrow>
       <p style={{ fontFamily: 'var(--pc-sans)', fontSize: 13, color: 'var(--pc-fg-3)', margin: '0 0 16px' }}>
-        The mobile app signs in with your phone number and an SMS code. Link your number to this account to keep your admin access there.
+        Sign in to the mobile app with your username, email or phone number, plus your admin password. Link your number here to use it as a login.
       </p>
       <p style={{ fontFamily: 'var(--pc-sans)', fontSize: 14, color: 'var(--pc-fg)', margin: '0 0 12px' }}>
         {current ? <>Linked number: <strong>{current}</strong></> : 'No number linked yet.'}

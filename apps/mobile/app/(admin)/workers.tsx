@@ -13,6 +13,7 @@ import {
 import { useThemeColors } from '../../theme';
 import { adminPost } from '../../lib/webApi';
 import { toDate } from '../../lib/sessions';
+import { MIN_PASSWORD_LENGTH } from '../../lib/authFlow';
 
 interface WorkerRow {
   id: string; name?: string; phone?: string; isOnline?: boolean; activeBookingId?: string | null;
@@ -36,9 +37,10 @@ export default function WorkersScreen() {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<StatusFilter>('All');
   const [selectedId, setSelectedId] = useState<string | null>(params.id ?? null);
-  const [formOpen, setFormOpen] = useState<'add' | 'edit' | null>(null);
+  const [formOpen, setFormOpen] = useState<'add' | 'edit' | 'password' | null>(null);
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
+  const [password, setPassword] = useState('');
   const [picked, setPicked] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
 
@@ -63,13 +65,16 @@ export default function WorkersScreen() {
   const online = workers.filter(w => w.isOnline).length;
   const avg = workers.length ? (workers.reduce((n, w) => n + (w.rating ?? 0), 0) / workers.length).toFixed(1) : '—';
 
-  function openAdd() { setName(''); setPhone(''); setFormOpen('add'); }
+  function openAdd() { setName(''); setPhone(''); setPassword(''); setFormOpen('add'); }
+  function openPassword() { setPassword(''); setFormOpen('password'); }
   function openEdit(w: WorkerRow) { setName(w.name ?? ''); setPhone((w.phone ?? '').replace(/\D/g, '').slice(-10)); setFormOpen('edit'); }
 
   async function saveForm() {
+    if (formOpen === 'password') { await savePassword(); return; }
     if (!name.trim()) { showDialog('Name required', 'Enter the worker\'s name.'); return; }
     // Indian mobiles are 10 digits starting 6–9; Firebase Auth rejects anything else.
     if (!/^[6-9]\d{9}$/.test(phone)) { showDialog('Check phone', 'Enter a 10-digit mobile number starting with 6, 7, 8 or 9.'); return; }
+    if (formOpen === 'add' && password.length < MIN_PASSWORD_LENGTH) { showDialog('Check password', `Set a sign-in password of at least ${MIN_PASSWORD_LENGTH} characters.`); return; }
     setBusy(true);
     try {
       if (formOpen === 'edit' && selected) {
@@ -77,11 +82,27 @@ export default function WorkersScreen() {
       } else {
         // Creates (or finds) the phone-auth user and the workers doc server-side.
         const idToken = await auth().currentUser?.getIdToken();
-        await adminPost('/api/admin/create-worker', { name: name.trim(), phone, idToken });
+        await adminPost('/api/admin/create-worker', { name: name.trim(), phone, idToken, password });
+        showDialog('Worker added', `${name.trim()} signs in with +91 ${phone} and the password you set. Share it with them in person.`);
       }
       setFormOpen(null);
     } catch (err) {
       showDialog('Could not save worker', err instanceof Error ? err.message : 'Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function savePassword() {
+    if (!selected) return;
+    if (password.length < MIN_PASSWORD_LENGTH) { showDialog('Check password', `Use at least ${MIN_PASSWORD_LENGTH} characters.`); return; }
+    setBusy(true);
+    try {
+      await adminPost('/api/admin/set-worker-password', { uid: selected.id, password });
+      setFormOpen(null);
+      showDialog('Password set', `${selected.name ?? 'The worker'} can now sign in with ${selected.phone ?? 'their phone number'} and this password. Any phone they were signed in on is signed out.`);
+    } catch (err) {
+      showDialog('Could not set password', err instanceof Error ? err.message : 'Please try again.');
     } finally {
       setBusy(false);
     }
@@ -184,6 +205,7 @@ export default function WorkersScreen() {
           <>
             <Btn variant="danger" label="Remove" onPress={() => remove(selected)} />
             <Btn variant="ghost" label="Edit" onPress={() => openEdit(selected)} />
+            <Btn variant="ghost" label="Password" onPress={openPassword} />
             <Btn label="Save societies" onPress={() => saveAssignments(selected)} disabled={!assignDirty} busy={busy} flex={1.4} />
           </>
         ) : null}
@@ -220,25 +242,54 @@ export default function WorkersScreen() {
 
       <Sheet
         visible={formOpen !== null}
-        title={formOpen === 'edit' ? 'Edit worker' : 'Add worker'}
+        title={formOpen === 'password' ? `Set password · ${selected?.name ?? 'Worker'}` : formOpen === 'edit' ? 'Edit worker' : 'Add worker'}
         onClose={() => setFormOpen(null)}
         footer={
           <>
             <Btn variant="ghost" label="Cancel" onPress={() => setFormOpen(null)} />
-            <Btn label={formOpen === 'edit' ? 'Save changes' : 'Add worker'} onPress={saveForm} busy={busy} flex={1.4} />
+            <Btn label={formOpen === 'password' ? 'Set password' : formOpen === 'edit' ? 'Save changes' : 'Add worker'} onPress={saveForm} busy={busy} flex={1.4} />
           </>
         }
       >
-        <Field label="FULL NAME" value={name} onChangeText={setName} placeholder="Ravi Kumar" autoFocus />
-        <Field
-          label="MOBILE NUMBER (+91)"
-          value={phone}
-          onChangeText={t => setPhone(t.replace(/\D/g, '').slice(0, 10))}
-          placeholder="98765 43210"
-          keyboardType="number-pad"
-          maxLength={10}
-        />
-        {formOpen === 'add' ? <Meta>The worker signs in to this app with this number and an SMS code.</Meta> : null}
+        {formOpen === 'password' ? (
+          <>
+            <Field
+              label="NEW PASSWORD"
+              value={password}
+              onChangeText={setPassword}
+              placeholder={`At least ${MIN_PASSWORD_LENGTH} characters`}
+              autoCapitalize="none"
+              autoCorrect={false}
+              autoFocus
+            />
+            <Meta>The worker signs in with {selected?.phone ?? 'their phone number'} and this password. Setting it signs them out everywhere.</Meta>
+          </>
+        ) : (
+          <>
+            <Field label="FULL NAME" value={name} onChangeText={setName} placeholder="Ravi Kumar" autoFocus />
+            <Field
+              label="MOBILE NUMBER (+91)"
+              value={phone}
+              onChangeText={t => setPhone(t.replace(/\D/g, '').slice(0, 10))}
+              placeholder="98765 43210"
+              keyboardType="number-pad"
+              maxLength={10}
+            />
+            {formOpen === 'add' ? (
+              <>
+                <Field
+                  label="SIGN-IN PASSWORD"
+                  value={password}
+                  onChangeText={setPassword}
+                  placeholder={`At least ${MIN_PASSWORD_LENGTH} characters`}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                <Meta>The worker signs in to this app with this number and password.</Meta>
+              </>
+            ) : null}
+          </>
+        )}
       </Sheet>
     </AdminScreen>
   );

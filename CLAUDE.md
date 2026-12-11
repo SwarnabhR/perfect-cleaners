@@ -7,7 +7,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 **Active Development: the Android staff app (workers + admin) in `apps/mobile/`.** The customer screens (`(customer)`, `(onboarding)`) stay in place but are dormant — do not extend them.
 
 - `apps/mobile/app/(worker)/` — worker dashboard, tower detail with live car list, job flow
-- `apps/mobile/app/(admin)/` — NEW admin area (role-gated, tabs: Schedule, Approvals, Billing, People). Admin sign-in is username + password via `/(auth)/admin-login` (resolves the username through the web `/api/admin/resolve-username`, base URL `EXPO_PUBLIC_WEB_API_URL`); admin status is the existence of `admins/{uid}`.
+- `apps/mobile/app/(admin)/` — NEW admin area (role-gated, tabs: Schedule, Approvals, Billing, People); admin status is the existence of `admins/{uid}`.
+- **Sign-in (OTP removed):** one screen, `/(auth)/login`, for everyone — email / phone / admin username + password, plus Google. Logic lives in `apps/mobile/lib/authFlow.ts`. Email signs in directly with Firebase; phone and username go through the web `/api/auth/password-login` (base URL `EXPO_PUBLIC_WEB_API_URL`), which checks the password and returns a custom token. Workers have no email: an admin sets their password (`/api/admin/set-worker-password`, or a password when creating them), which gives the account a placeholder `<uid>@staff.perfectcleaners.co.in` email. Google needs `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID`.
 - Role routing lives in `apps/mobile/lib/role.ts` (`resolveRole`: `admins/{uid}` → admin, `workers/{uid}` → worker, else customer).
 - `apps/web/` and `packages/firebase/src/types.ts` — maintained as needed to support the staff app.
 
@@ -81,8 +82,7 @@ app/
   index.tsx            ← redirects to /(auth)/login
   (auth)/
     _layout.tsx        ← Stack, no header
-    login.tsx          ← phone input + Firebase signInWithPhoneNumber
-    otp.tsx            ← 6-digit OTP verify + Firebase credential confirm
+    login.tsx          ← email/phone/username + password, create account, Google (lib/authFlow.ts)
   (onboarding)/        ← NEW — 3-step first-run flow (name → car → address)
     _layout.tsx
     name.tsx           ← [STEP 01/03] full name input
