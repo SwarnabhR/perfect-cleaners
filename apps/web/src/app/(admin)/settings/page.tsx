@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { db } from '@pc/firebase';
+import { auth, db } from '@pc/firebase';
 import Card from '@/components/ui/Card';
 import Eyebrow from '@/components/ui/Eyebrow';
 
@@ -32,6 +32,82 @@ function Toggle({ checked, onChange }: { checked: boolean; onChange: () => void 
         boxShadow: '0 1px 3px rgba(0,0,0,0.3)',
       }} />
     </div>
+  );
+}
+
+// ─── App sign-in phone ────────────────────────────────────────────────────────
+//
+// The mobile app signs everyone in with phone + OTP. This links the signed-in
+// admin's phone to this same account, so OTP in the app lands on it (and on
+// its admin role) instead of creating a separate customer account.
+
+function AppSignInCard() {
+  const [current, setCurrent] = useState<string | null>(null);
+  const [phone, setPhone] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => auth.onAuthStateChanged(u => setCurrent(u?.phoneNumber ?? null)), []);
+
+  async function link() {
+    setBusy(true); setMsg(null);
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      const res = await fetch('/api/admin/link-phone', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ phone }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error ?? 'Could not link phone.');
+      await auth.currentUser?.reload();
+      setCurrent(data.phone ?? null);
+      setPhone('');
+      setMsg({ ok: true, text: 'Linked. Sign in to the app with this number and the SMS code.' });
+    } catch (e) {
+      setMsg({ ok: false, text: e instanceof Error ? e.message : 'Could not link phone.' });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const digits = phone.replace(/\D/g, '');
+  return (
+    <Card>
+      <Eyebrow style={{ display: 'block', marginBottom: 8 }}>APP SIGN-IN</Eyebrow>
+      <p style={{ fontFamily: 'var(--pc-sans)', fontSize: 13, color: 'var(--pc-fg-3)', margin: '0 0 16px' }}>
+        The mobile app signs in with your phone number and an SMS code. Link your number to this account to keep your admin access there.
+      </p>
+      <p style={{ fontFamily: 'var(--pc-sans)', fontSize: 14, color: 'var(--pc-fg)', margin: '0 0 12px' }}>
+        {current ? <>Linked number: <strong>{current}</strong></> : 'No number linked yet.'}
+      </p>
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+        <span style={{ fontFamily: 'var(--pc-mono)', fontSize: 13, color: 'var(--pc-fg-2)' }}>+91</span>
+        <input
+          value={phone}
+          onChange={e => setPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
+          placeholder="98765 43210"
+          inputMode="numeric"
+          aria-label="Mobile number"
+          style={{ padding: '10px 14px', background: 'var(--pc-card-hi)', border: '1px solid var(--pc-line)', borderRadius: 8, color: 'var(--pc-fg)', fontFamily: 'var(--pc-sans)', fontSize: 14, width: 180 }}
+        />
+        <button
+          type="button"
+          onClick={link}
+          disabled={busy || !/^[6-9]\d{9}$/.test(digits)}
+          style={{
+            padding: '10px 22px', borderRadius: 999, border: 'none', background: 'var(--pc-warm)', color: 'var(--pc-ink)',
+            fontFamily: 'var(--pc-sans)', fontSize: 13, fontWeight: 600, cursor: busy ? 'default' : 'pointer',
+            opacity: busy || !/^[6-9]\d{9}$/.test(digits) ? 0.5 : 1,
+          }}
+        >
+          {busy ? 'Linking…' : current ? 'Change number' : 'Link number'}
+        </button>
+      </div>
+      {msg ? (
+        <p role="status" style={{ fontFamily: 'var(--pc-sans)', fontSize: 13, margin: '12px 0 0', color: msg.ok ? 'var(--pc-sage)' : 'var(--pc-danger)' }}>{msg.text}</p>
+      ) : null}
+    </Card>
   );
 }
 
@@ -101,6 +177,8 @@ export default function SettingsPage() {
         <Eyebrow style={{ display: 'block', marginBottom: 4 }}>CONFIGURATION</Eyebrow>
         <h1 className="admin-page-title">Settings</h1>
       </div>
+
+      <AppSignInCard />
 
       {/* Notifications */}
       <Card>
@@ -178,9 +256,12 @@ export default function SettingsPage() {
               onChange={e => setSociety(s => ({ ...s, defaultTime: Number(e.target.value) }))}
               style={{ ...INPUT, cursor: 'pointer' }}
             >
-              {Array.from({ length: 10 }, (_, i) => {
-                const h = i + 7;
-                const label = h === 12 ? '12:00 PM' : h < 12 ? `${h}:00 AM` : `${h - 12}:00 PM`;
+              {/* Whole hours 7 AM–4 PM, plus whatever the mobile time picker saved
+                  (it can set any quarter hour, e.g. 9.5 = 9:30), so it still shows. */}
+              {[...new Set([...Array.from({ length: 10 }, (_, i) => i + 7), society.defaultTime])].sort((a, b) => a - b).map(h => {
+                const hour = Math.floor(h);
+                const mins = String(Math.round((h - hour) * 60)).padStart(2, '0');
+                const label = `${hour % 12 || 12}:${mins} ${hour < 12 ? 'AM' : 'PM'}`;
                 return <option key={h} value={h}>{label}</option>;
               })}
             </select>

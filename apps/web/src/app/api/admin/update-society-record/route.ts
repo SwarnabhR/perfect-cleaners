@@ -140,10 +140,13 @@ export async function POST(req: NextRequest) {
       update.status = changes.status;
       // Keep the society counters in step, as the web enrollments page does.
       const carCount = (before.cars as unknown[] | undefined)?.length ?? 1;
-      const delta = changes.status === 'active' ? carCount : -carCount;
+      const sign = changes.status === 'active' ? 1 : -1;
+      // One record is one resident, however many vehicles it has — the same
+      // +1 approve-signup applies. (This used to move activeResidents by the
+      // vehicle count, so a car + two-wheeler flat skewed it by 2 per toggle.)
       batch.update(db.collection('societies').doc(before.societyId), {
-        activeResidents: FieldValue.increment(delta),
-        vehicleCount: FieldValue.increment(delta),
+        activeResidents: FieldValue.increment(sign),
+        vehicleCount: FieldValue.increment(sign * carCount),
       });
     }
 

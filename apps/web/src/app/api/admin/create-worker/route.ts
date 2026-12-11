@@ -14,8 +14,10 @@ export async function POST(req: NextRequest) {
     }
 
     const digits = phone.replace(/\D/g, '');
-    if (digits.length !== 10) {
-      return NextResponse.json({ error: 'Phone must be a 10-digit Indian number.' }, { status: 400 });
+    // Indian mobiles start 6–9. Without this check Firebase Auth's own
+    // rejection surfaced to the admin as a bare "TOO_SHORT".
+    if (!/^[6-9]\d{9}$/.test(digits)) {
+      return NextResponse.json({ error: 'Phone must be a 10-digit Indian mobile number starting with 6, 7, 8 or 9.' }, { status: 400 });
     }
 
     const admin = await requireAdmin(`Bearer ${idToken}`, ['operations']);

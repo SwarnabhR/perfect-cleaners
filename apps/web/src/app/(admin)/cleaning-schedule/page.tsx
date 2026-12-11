@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { collection, query, where, orderBy, limit, getDocs, getDoc, onSnapshot, doc, setDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from '@pc/firebase';
 import type { CleaningSession, CleaningSessionStatus, Worker, Society } from '@pc/firebase';
-import { buildSessionCars, type SocietyCarSourceCustomer } from '@pc/firebase';
+import { buildSessionCars, computeSessionStartAt, resolveTowerStartMinutes, type SocietyCarSourceCustomer } from '@pc/firebase';
 import Card from '@/components/ui/Card';
 import Eyebrow from '@/components/ui/Eyebrow';
 import Icon from '@/components/ui/Icon';
@@ -386,6 +386,15 @@ export default function CleaningSchedulePage() {
         setSaving(false);
         return;
       }
+      // start-sessions only promotes sessions whose startAt has passed, so a
+      // hand-made session without one would never start on its own.
+      const configSnap = await getDocs(query(
+        collection(db, 'societyBillingConfig'),
+        where('societyId', '==', form.societyId.trim()),
+        where('tower', '==', form.tower.trim()),
+        limit(1),
+      ));
+      const startAt = computeSessionStartAt(scheduledDate, resolveTowerStartMinutes(configSnap.docs[0]?.data()));
       const skippedCars = cars.reduce((sum, car) => sum + Object.values(car.services ?? {}).filter(task => task.status === 'skipped').length, 0);
       const totalTasks = cars.reduce((sum, car) => sum + Object.values(car.services ?? {}).filter(task => task.status !== 'skipped').length, 0);
 
@@ -394,6 +403,7 @@ export default function CleaningSchedulePage() {
         societyName: form.societyName.trim(),
         tower: form.tower.trim(),
         scheduledDate,
+        startAt,
         sessionType: form.sessionType,
         status: 'scheduled',
         cars,

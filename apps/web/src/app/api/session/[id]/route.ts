@@ -25,6 +25,27 @@ function isFutureDay(scheduledDate: unknown): boolean {
   return startOfIstDay(d).getTime() > startOfIstDay(new Date()).getTime();
 }
 
+const CLIENT_TIME_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+
+/**
+ * When a clean actually happened. The worker app queues taps made without
+ * signal and replays them on reconnect, sending the tap time as `tappedAt`;
+ * without it every offline clean would be logged at the moment signal came
+ * back. The client clock is only trusted within bounds: never in the future,
+ * at most 12 hours old, and never before the current IST month — monthly
+ * billing selects logs by `cleanedAt >= periodStart`, so a backdated log must
+ * not land in a month that has already been billed.
+ */
+function resolveCleanTime(tappedAt: unknown): Date {
+  const now = new Date();
+  if (typeof tappedAt !== 'number' || !Number.isFinite(tappedAt)) return now;
+  const istNow = new Date(now.getTime() + 5.5 * 60 * 60 * 1000);
+  const monthStart = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), 1) - 5.5 * 60 * 60 * 1000);
+  const floor = Math.max(now.getTime() - CLIENT_TIME_MAX_AGE_MS, monthStart.getTime());
+  if (tappedAt > now.getTime() || tappedAt < floor) return now;
+  return new Date(tappedAt);
+}
+
 export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> },
@@ -207,7 +228,7 @@ export async function POST(
         // Tomorrow's round is not today's work — see isFutureDay.
         if (isFutureDay(data.scheduledDate)) throw new Error('CAR_NOT_DUE_YET');
 
-        const now = new Date();
+        const now = resolveCleanTime(body.tappedAt);
         const updatedCars = cars.slice();
         const legacyService = (data.sessionType as string | undefined) === 'deep-clean' ? 'deepClean' : 'wash';
         const existingServices = (updatedCars[idx].services as Record<string, Record<string, unknown>> | undefined) ?? {
@@ -317,7 +338,8 @@ export async function POST(
           unitNumber:           car.unitNumber   ?? '',
           workerId,
           workerName,
-          cleanedAt:            FieldValue.serverTimestamp(),
+          // Same instant as the session row; a replayed offline tap keeps its real time.
+          cleanedAt:            now,
           serviceType:          service === 'deepClean' ? 'deep-clean' : 'exterior',
           deepClean:            service === 'deepClean',
           // Society customers are billed a flat monthly fee via the monthly-billing
@@ -672,8 +694,11 @@ export async function POST(
     if (err instanceof Error && err.message === 'SERVICE_NOT_SCHEDULED') {
       return NextResponse.json({ error: 'This service is not scheduled for this car on this date.' }, { status: 400 });
     }
+    // 409, not 400: "already done" is the outcome the caller wanted. The worker
+    // app's offline outbox treats 409 as applied, so a replayed tap — or one
+    // another worker on the same tower beat it to — is not reported as failed.
     if (err instanceof Error && err.message === 'SERVICE_ALREADY_DONE') {
-      return NextResponse.json({ error: 'This service has already been completed.' }, { status: 400 });
+      return NextResponse.json({ error: 'This service has already been completed.', code: 'ALREADY_DONE' }, { status: 409 });
     }
     if (err instanceof Error && err.message === 'CAR_UNAVAILABLE') {
       return NextResponse.json({ error: 'This car was marked not available today.' }, { status: 400 });
@@ -682,7 +707,7 @@ export async function POST(
       return NextResponse.json({ error: 'This car is scheduled for a later day — you can tick it on that day.' }, { status: 400 });
     }
     if (err instanceof Error && err.message === 'CAR_ALREADY_DONE') {
-      return NextResponse.json({ error: 'This car has already been cleaned.' }, { status: 400 });
+      return NextResponse.json({ error: 'This car has already been cleaned.', code: 'ALREADY_DONE' }, { status: 409 });
     }
     if (err instanceof Error && err.message === 'CAR_SKIPPED') {
       return NextResponse.json({ error: 'The customer has skipped this car today.' }, { status: 400 });

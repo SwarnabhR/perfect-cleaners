@@ -1295,11 +1295,12 @@ export default function CustomerEnrollmentsPage() {
 
       // Pausing/reactivating changes how many cars the society's worker
       // roster is actually cleaning — keep the society-level counters in step.
+      // One resident, however many vehicles they park with us.
       const carCount = record.cars?.length ?? 1;
-      const delta = nextStatus === 'active' ? carCount : -carCount;
+      const sign = nextStatus === 'active' ? 1 : -1;
       updateDoc(doc(db, 'societies', record.societyId), {
-        activeResidents: increment(delta),
-        vehicleCount:    increment(delta),
+        activeResidents: increment(sign),
+        vehicleCount:    increment(sign * carCount),
       }).catch(err => console.warn('[CustomerEnrollments] society counter update failed:', err));
     } catch (err: unknown) {
       console.error('[CustomerEnrollments] toggle status failed:', err instanceof Error ? err.message : err);
