@@ -1,8 +1,8 @@
 /**
  * MSG91 transactional SMS
  *
- * Reuses the account already configured for OTP auth (MSG91_AUTH_KEY in
- * /api/auth/verify-otp) instead of standing up a second SMS provider —
+ * Reuses the MSG91 account (MSG91_AUTH_KEY) first set up for the old OTP
+ * sign-in instead of standing up a second SMS provider —
  * replaces the never-configured 91msg.com integration this project
  * previously called out to, whose NINEONE_MSG_API_KEY / NINEONE_MSG_SENDER_ID
  * were never set, so every society notification (approvals, car-cleaned,

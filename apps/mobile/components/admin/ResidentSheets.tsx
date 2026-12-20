@@ -10,6 +10,7 @@ import {
 import { useThemeColors } from '../../theme';
 import { formatClock, toDate } from '../../lib/sessions';
 import { adminPost } from '../../lib/webApi';
+import { postOrQueue } from '../../lib/outbox';
 
 // Society-resident flows from the web customer-enrollments page that the People
 // tab's inline editor does not cover: adding a resident directly, the per-date
@@ -484,32 +485,63 @@ export function ResidentPlanSheet({ record, onClose, onChanged }: {
 
 // ─── Remove ───────────────────────────────────────────────────────────────────
 
-export function confirmRemoveResident(r: ResidentRecord, onRemoved: () => void) {
+/**
+ * Delete residents' records, same steps as the web enrolments page's remove
+ * (one or many): delete each record, take active ones off their society's
+ * roster counters, and strip them from already-generated future sessions.
+ *
+ * Works without signal: the Firestore deletes and counter updates are not
+ * awaited (offline their promises only settle once the server has them, so
+ * awaiting would hang), and the session resync goes through the outbox, which
+ * replays it on reconnect. Returns how many resync calls were queued offline.
+ */
+export async function removeResidents(records: ResidentRecord[]): Promise<{ queued: number }> {
+  const db = firestore();
+  const perSociety = new Map<string, { residents: number; vehicles: number }>();
+  for (const r of records) {
+    db.collection('customerSocietyRecords').doc(r.id).delete()
+      .catch(err => console.warn('[removeResidents] delete failed:', r.id, err?.message));
+    // Only active records count towards the roster — paused ones were subtracted on pause.
+    if (r.status === 'active' && r.societyId) {
+      const s = perSociety.get(r.societyId) ?? { residents: 0, vehicles: 0 };
+      s.residents += 1;
+      s.vehicles += r.cars?.length ?? 1;
+      perSociety.set(r.societyId, s);
+    }
+  }
+  perSociety.forEach((s, societyId) => {
+    db.collection('societies').doc(societyId).update({
+      activeResidents: firestore.FieldValue.increment(-s.residents),
+      vehicleCount: firestore.FieldValue.increment(-s.vehicles),
+    }).catch(() => {});
+  });
+
+  // Strip their rows from each tower's already-generated future sessions.
+  // `previous` set to the same tower drives the route's removal path.
+  let queued = 0;
+  for (const r of records) {
+    if (!r.customerId || !r.societyId || !r.tower) continue;
+    try {
+      const res = await postOrQueue('/api/admin/resync-sessions', {
+        recordId: r.id, societyId: r.societyId, tower: r.tower, customerId: r.customerId,
+        previous: { societyId: r.societyId, tower: r.tower },
+      });
+      if (res.queued) queued++;
+    } catch {
+      // Server refused — the record is gone either way; the cleanup cron
+      // drops cars whose record no longer exists.
+    }
+  }
+  return { queued };
+}
+
+export function confirmRemoveResident(r: ResidentRecord, onRemoved: (queued: boolean) => void) {
   showDialog('Remove resident', `Remove ${r.customerName ?? 'this resident'} (${[r.tower, r.unitNumber].filter(Boolean).join(' · ')}) from the programme? Their record is deleted. Past cleaning logs and payments stay. This cannot be undone.`, [
     { text: 'Cancel', style: 'cancel' },
     {
       text: 'Remove', style: 'destructive', onPress: async () => {
-        try {
-          await firestore().collection('customerSocietyRecords').doc(r.id).delete();
-          // Only active records count towards the roster — paused ones were subtracted on pause.
-          if (r.status === 'active' && r.societyId) {
-            firestore().collection('societies').doc(r.societyId).update({
-              activeResidents: firestore.FieldValue.increment(-1),
-              vehicleCount: firestore.FieldValue.increment(-(r.cars?.length ?? 1)),
-            }).catch(() => {});
-          }
-          // Strip their rows from this tower's already-generated future sessions.
-          // `previous` set to the same tower drives the route's removal path.
-          if (r.customerId && r.societyId && r.tower) {
-            adminPost('/api/admin/resync-sessions', {
-              recordId: r.id, societyId: r.societyId, tower: r.tower, customerId: r.customerId,
-              previous: { societyId: r.societyId, tower: r.tower },
-            }).catch(() => {});
-          }
-          onRemoved();
-        } catch (err) {
-          showDialog('Could not remove', err instanceof Error ? err.message : 'Please try again.');
-        }
+        const { queued } = await removeResidents([r]);
+        onRemoved(queued > 0);
       },
     },
   ]);

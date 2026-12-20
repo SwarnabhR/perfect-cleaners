@@ -4,7 +4,7 @@ import {
 } from 'react-native';
 import { showDialog } from '../../../components/AppDialog';
 import firestore from '@react-native-firebase/firestore';
-import { Phone, Car, Bike, Plus, Trash2 } from 'lucide-react-native';
+import { Phone, Car, Bike, Plus, Trash2, Check } from 'lucide-react-native';
 import { typography, spacing, radii } from '@pc/tokens';
 import AdminScreen from '../../../components/AdminScreen';
 import { useThemeColors } from '../../../theme';
@@ -14,7 +14,7 @@ import { useConnectivity } from '../../../lib/connectivity';
 import { getCachedDocs } from '../../../lib/cache';
 import { useRouter } from 'expo-router';
 import {
-  AddResidentSheet, ResidentPlanSheet, ResidentScheduleSheet, confirmRemoveResident, type ResidentRecord,
+  AddResidentSheet, ResidentPlanSheet, ResidentScheduleSheet, confirmRemoveResident, removeResidents, type ResidentRecord,
 } from '../../../components/admin/ResidentSheets';
 
 type Segment = 'customers' | 'workers';
@@ -205,6 +205,70 @@ export default function PeopleScreen() {
     );
   }
 
+  // Same write as the web enrolments page's "Mark as paid". Not awaited:
+  // offline, Firestore queues it on the phone and only settles the promise once
+  // the server has it.
+  function markPaid(r: Resident) {
+    showDialog('Mark as paid', `Mark ${r.customerName ?? 'this resident'} as paid?`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Mark paid',
+        onPress: () => {
+          firestore().collection('customerSocietyRecords').doc(r.id)
+            .set({ paymentStatus: 'paid', updatedAt: firestore.FieldValue.serverTimestamp() }, { merge: true })
+            .catch(err => {
+              patchResident(r.id, { paymentStatus: r.paymentStatus });
+              showDialog('Could not mark paid', err instanceof Error ? err.message : 'Please try again.');
+            });
+          patchResident(r.id, { paymentStatus: 'paid' });
+        },
+      },
+    ]);
+  }
+
+  // Multi-select removal — the web enrolments page's "Select" mode.
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [removing, setRemoving] = useState(false);
+  function exitSelect() { setSelecting(false); setSelected(new Set()); }
+  function toggleSelected(id: string) {
+    setSelected(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  }
+  function removeSelected() {
+    const list = residents.filter(r => selected.has(r.id));
+    if (list.length === 0) return;
+    showDialog(
+      'Remove residents',
+      `Remove ${list.length} resident${list.length === 1 ? '' : 's'} from the programme? Their records are deleted. Past cleaning logs and payments stay. This cannot be undone.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: `Remove ${list.length}`, style: 'destructive', onPress: async () => {
+            setRemoving(true);
+            try {
+              const { queued } = await removeResidents(list);
+              const gone = new Set(list.map(r => r.id));
+              setResidents(prev => prev.filter(x => !gone.has(x.id)));
+              exitSelect();
+              if (queued > 0) {
+                refreshPending();
+                showDialog('Removed offline', 'The residents are removed. Their upcoming sessions will be updated when you are back online.');
+              }
+            } finally {
+              setRemoving(false);
+            }
+          },
+        },
+      ],
+    );
+  }
+  // A filter or tab change makes the old selection meaningless.
+  useEffect(() => { exitSelect(); }, [status, segment]);
+
   const q = search.trim().toLowerCase();
   const match = (...vals: (string | undefined)[]) => !q || vals.some(v => (v ?? '').toLowerCase().includes(q));
 
@@ -251,9 +315,38 @@ export default function PeopleScreen() {
       />
       <View style={s.actions}>
         {segment === 'customers' ? (
-          <TouchableOpacity style={[s.btnGhost, { borderColor: c.lineStrong }]} onPress={() => setAdding(true)}>
-            <Text style={[s.btnText, { color: c.fg }]}>+ ADD RESIDENT</Text>
-          </TouchableOpacity>
+          selecting ? (
+            <>
+              <TouchableOpacity style={[s.btnGhost, { borderColor: c.lineStrong }]} onPress={exitSelect} disabled={removing}>
+                <Text style={[s.btnText, { color: c.fg2 }]}>CANCEL</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[s.btnGhost, { borderColor: c.lineStrong }]}
+                onPress={() => setSelected(prev => (prev.size === shownResidents.length ? new Set() : new Set(shownResidents.map(r => r.id))))}
+                disabled={removing}
+              >
+                <Text style={[s.btnText, { color: c.fg2 }]}>
+                  {selected.size === shownResidents.length && shownResidents.length > 0 ? 'NONE' : 'ALL SHOWN'}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[s.btnGhost, { borderColor: c.danger, opacity: selected.size === 0 || removing ? 0.4 : 1 }]}
+                onPress={removeSelected}
+                disabled={selected.size === 0 || removing}
+              >
+                <Text style={[s.btnText, { color: c.danger }]}>{removing ? 'REMOVING…' : `REMOVE ${selected.size}`}</Text>
+              </TouchableOpacity>
+            </>
+          ) : (
+            <>
+              <TouchableOpacity style={[s.btnGhost, { borderColor: c.lineStrong }]} onPress={() => setAdding(true)}>
+                <Text style={[s.btnText, { color: c.fg }]}>+ ADD RESIDENT</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[s.btnGhost, { borderColor: c.lineStrong }]} onPress={() => { setOpenId(null); setSelecting(true); }}>
+                <Text style={[s.btnText, { color: c.fg2 }]}>SELECT</Text>
+              </TouchableOpacity>
+            </>
+          )
         ) : (
           <TouchableOpacity style={[s.btnGhost, { borderColor: c.lineStrong }]} onPress={() => router.push('/(admin)/workers')}>
             <Text style={[s.btnText, { color: c.fg }]}>MANAGE WORKERS</Text>
@@ -289,17 +382,26 @@ export default function PeopleScreen() {
             />
           }
           renderItem={({ item: r }) => {
-            const open = openId === r.id;
+            const open = !selecting && openId === r.id;
+            const isSelected = selecting && selected.has(r.id);
             const twoWheelers = (r.cars ?? []).filter(car => car.category === 'two-wheeler').length;
             return (
               <TouchableOpacity
                 activeOpacity={0.8}
-                onPress={() => setOpenId(open ? null : r.id)}
-                style={[s.card, { backgroundColor: c.card, borderColor: c.line }]}
+                onPress={() => (selecting ? toggleSelected(r.id) : setOpenId(open ? null : r.id))}
+                accessibilityState={selecting ? { checked: isSelected } : undefined}
+                style={[s.card, { backgroundColor: isSelected ? c.sageFaint : c.card, borderColor: isSelected ? c.sage : c.line }]}
               >
                 <View style={s.rowBetween}>
-                  <Text style={[s.name, { color: c.fg }]} numberOfLines={1}>{r.customerName || '—'}</Text>
-                  {callBtn(r.customerPhone, r.customerName)}
+                  <View style={s.nameRow}>
+                    {selecting ? (
+                      <View style={[s.check, { borderColor: isSelected ? c.sage : c.lineStrong, backgroundColor: isSelected ? c.sage : 'transparent' }]}>
+                        {isSelected ? <Check size={14} color="#fff" strokeWidth={2.5} /> : null}
+                      </View>
+                    ) : null}
+                    <Text style={[s.name, { color: c.fg }]} numberOfLines={1}>{r.customerName || '—'}</Text>
+                  </View>
+                  {selecting ? null : callBtn(r.customerPhone, r.customerName)}
                 </View>
                 <Text style={[s.meta, { color: c.fg2 }]}>
                   {[r.societyName, r.tower, r.unitNumber && `Flat ${r.unitNumber}`].filter(Boolean).join(' · ')}
@@ -446,11 +548,22 @@ export default function PeopleScreen() {
                         </TouchableOpacity>
                         <TouchableOpacity
                           style={[s.btnGhost, { borderColor: c.danger }]}
-                          onPress={() => confirmRemoveResident(r, () => { setResidents(prev => prev.filter(x => x.id !== r.id)); setOpenId(null); })}
+                          onPress={() => confirmRemoveResident(r, queued => {
+                            setResidents(prev => prev.filter(x => x.id !== r.id));
+                            setOpenId(null);
+                            if (queued) { refreshPending(); showDialog('Removed offline', 'The resident is removed. Their upcoming sessions will be updated when you are back online.'); }
+                          })}
                         >
                           <Text style={[s.btnText, { color: c.danger }]}>REMOVE</Text>
                         </TouchableOpacity>
                       </View>
+                      {r.paymentStatus !== 'paid' ? (
+                        <View style={s.actions}>
+                          <TouchableOpacity style={[s.btnGhost, { borderColor: c.success }]} onPress={() => markPaid(r)}>
+                            <Text style={[s.btnText, { color: c.success }]}>MARK PAID</Text>
+                          </TouchableOpacity>
+                        </View>
+                      ) : null}
                       <View style={s.actions}>
                         {r.status === 'active' || r.status === 'paused' ? (
                           <TouchableOpacity style={[s.btnGhost, { borderColor: c.lineStrong }]} onPress={() => togglePause(r)}>
@@ -520,6 +633,7 @@ const s = StyleSheet.create({
   rowBetween:  { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   nameRow:     { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
   dot:         { width: 8, height: 8, borderRadius: 4 },
+  check:       { width: 24, height: 24, borderRadius: 6, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
   name:        { fontFamily: typography.sansSemiBold, fontSize: 16, flexShrink: 1 },
   meta:        { fontFamily: typography.sans, fontSize: 13 },
   mono:        { fontFamily: typography.mono, fontSize: 10, letterSpacing: 0.8, flexShrink: 1 },

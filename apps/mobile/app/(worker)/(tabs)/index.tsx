@@ -157,10 +157,14 @@ export default function WorkerHome() {
 
   function toggleDuty() {
     if (!uid || !worker) return;
+    // Not awaited: offline, Firestore queues the write on the phone and the
+    // promise only settles once the server has it, so waiting on it would keep
+    // the switch spinning until the worker is back in network. The local
+    // snapshot listener flips the switch straight away either way.
     setToggling(true);
     firestore().collection('workers').doc(uid).update({ isOnline: !worker.isOnline })
-      .catch(err => showDialog('Could not update duty status', err?.message ?? 'Please try again.'))
-      .finally(() => setToggling(false));
+      .catch(err => showDialog('Could not update duty status', err?.message ?? 'Please try again.'));
+    setTimeout(() => setToggling(false), 400);
   }
 
   return (

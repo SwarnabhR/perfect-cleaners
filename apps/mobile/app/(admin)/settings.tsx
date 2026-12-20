@@ -1,12 +1,15 @@
 import { useEffect, useState } from 'react';
 import { ScrollView, View, ActivityIndicator } from 'react-native';
+import auth from '@react-native-firebase/auth';
 import firestore from '@react-native-firebase/firestore';
 import { spacing } from '@pc/tokens';
 import AdminScreen from '../../components/AdminScreen';
 import { showDialog } from '../../components/AppDialog';
 import { TimeField } from '../../components/TimePicker';
-import { Btn, Card, Field, Mono, ToggleRow, listStyle } from '../../components/admin/kit';
+import { Btn, Card, Field, Meta, Mono, ToggleRow, listStyle } from '../../components/admin/kit';
 import { useThemeColors } from '../../theme';
+import { adminPost, NetworkError } from '../../lib/webApi';
+import { useConnectivity } from '../../lib/connectivity';
 
 // Same document and shape as the web /settings page (settings/operator).
 interface SettingsDoc {
@@ -28,7 +31,7 @@ export default function SettingsScreen() {
   const [doc, setDoc] = useState<SettingsDoc>(DEFAULTS);
   const [price, setPrice] = useState(String(DEFAULTS.society.defaultPricePerWash));
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
+  const { isOnline } = useConnectivity();
 
   useEffect(() => {
     firestore().collection('settings').doc('operator').get().then(snap => {
@@ -49,18 +52,41 @@ export default function SettingsScreen() {
   const set = <K extends keyof SettingsDoc>(section: K, patch: Partial<SettingsDoc[K]>) =>
     setDoc(d => ({ ...d, [section]: { ...d[section], ...patch } }));
 
-  async function save() {
-    setSaving(true);
+  function save() {
+    // Not awaited: offline, Firestore queues the write on the phone and only
+    // settles the promise once the server has it — awaiting would hang.
+    firestore().collection('settings').doc('operator').set({
+      ...doc,
+      society: { ...doc.society, defaultPricePerWash: Number(price) || 0 },
+    }, { merge: true })
+      .catch(err => showDialog('Could not save', err instanceof Error ? err.message : 'Please try again.'));
+    showDialog('Saved', isOnline ? 'Settings updated.' : 'Saved on this phone. It will sync when you are back online.');
+  }
+
+  // ── App sign-in: link this admin's phone (same as the web settings card) ──
+  const [linked, setLinked] = useState<string | null>(() => auth().currentUser?.phoneNumber ?? null);
+  const [phone, setPhone] = useState('');
+  const [linking, setLinking] = useState(false);
+  const phoneOk = /^[6-9]\d{9}$/.test(phone);
+
+  async function linkPhone() {
+    if (!isOnline) {
+      showDialog('No internet', 'Linking a number changes your sign-in account, so it needs a connection. Try again when you are online.');
+      return;
+    }
+    setLinking(true);
     try {
-      await firestore().collection('settings').doc('operator').set({
-        ...doc,
-        society: { ...doc.society, defaultPricePerWash: Number(price) || 0 },
-      }, { merge: true });
-      showDialog('Saved', 'Settings updated.');
+      const data = await adminPost<{ phone?: string }>('/api/admin/link-phone', { phone });
+      await auth().currentUser?.reload().catch(() => {});
+      setLinked(data.phone ?? `+91${phone}`);
+      setPhone('');
+      showDialog('Linked', 'You can now sign in to the app with this number and your admin password.');
     } catch (err) {
-      showDialog('Could not save', err instanceof Error ? err.message : 'Please try again.');
+      showDialog('Could not link phone', err instanceof NetworkError
+        ? 'No connection. Try again when you are online.'
+        : err instanceof Error ? err.message : 'Please try again.');
     } finally {
-      setSaving(false);
+      setLinking(false);
     }
   }
 
@@ -107,8 +133,31 @@ export default function SettingsScreen() {
         </Card>
 
         <View style={{ flexDirection: 'row' }}>
-          <Btn label="Save settings" onPress={save} busy={saving} />
+          <Btn label="Save settings" onPress={save} />
         </View>
+
+        <Card style={{ gap: spacing[3] }}>
+          <Mono>APP SIGN-IN</Mono>
+          <Meta>
+            Sign in with your username, email or phone number, plus your admin password. Link your number here to use it as a login.
+          </Meta>
+          <Meta color={c.fg}>{linked ? `Linked number: ${linked}` : 'No number linked yet.'}</Meta>
+          <Field
+            label="MOBILE NUMBER (+91)"
+            value={phone}
+            onChangeText={t => setPhone(t.replace(/\D/g, '').slice(0, 10))}
+            keyboardType="number-pad"
+            maxLength={10}
+          />
+          <View style={{ flexDirection: 'row' }}>
+            <Btn
+              label={linked ? 'Change number' : 'Link number'}
+              onPress={linkPhone}
+              busy={linking}
+              disabled={!phoneOk || linking}
+            />
+          </View>
+        </Card>
       </ScrollView>
     </AdminScreen>
   );
