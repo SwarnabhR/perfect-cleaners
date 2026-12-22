@@ -10,12 +10,12 @@ import { ArrowLeft, Check, CircleParking, Search, User, X, XCircle } from 'lucid
 import auth from '@react-native-firebase/auth';
 import firestore from '@react-native-firebase/firestore';
 import type { CleaningSessionCar } from '@pc/firebase';
-import { getCarUrgency } from '@pc/firebase/src/worker';
+import { getCarUrgency, sessionHasOpenWork } from '@pc/firebase/src/worker';
 import type { CarUrgency } from '@pc/firebase';
 import { typography, spacing, radii } from '@pc/tokens';
 import { showDialog } from '../../components/AppDialog';
 import OfflineStrip from '../../components/OfflineStrip';
-import { postOrQueue, removeQueued, type OutboxItem } from '../../lib/outbox';
+import { postOrQueue, undoQueuedClean, type OutboxItem } from '../../lib/outbox';
 import { useConnectivity } from '../../lib/connectivity';
 import { dateLabel, dayBucket, toDate, useNowTick } from '../../lib/sessions';
 import { sun, say, both, type SayKey } from '../../theme/worker';
@@ -32,6 +32,7 @@ interface RawSession {
   scheduledDate: Date;
   updatedAt: Date | null;
   status: string;
+  autoClosedBySystem: boolean;
   sessionType?: Service;
   cars: CleaningSessionCar[];
 }
@@ -111,9 +112,18 @@ function applyOverlay(car: SessionCar, overlay: Map<string, QueuedChange>): Sess
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-// Only open sessions carry work: 'done' and 'missed' (closed by the cleanup
-// cron or an admin) are finished business.
-const OPEN_STATUSES = new Set(['scheduled', 'inprogress']);
+// A car tap waits this long for an answer, then is saved on the phone and sent
+// in the background, so a weak basement signal never locks the list for long.
+const TAP_TIMEOUT_MS = 8_000;
+
+/** What a tap was, in words, for the "not saved" message if the server refuses it. */
+function tapLabel(car: SessionCar, body: Record<string, unknown>): string {
+  const what = body.action === 'clean_car' ? 'done'
+    : body.action === 'start_car' ? 'started'
+      : body.action === 'undo_car' ? 'undo'
+        : body.unavailable ? 'not here' : 'car is here';
+  return [`Flat ${car.unitNumber || '—'}`, car.carPlate, dateLabel(car.scheduledDate), what].filter(Boolean).join(' · ');
+}
 
 const URGENCY_ORDER: Record<CarUrgency, number> = { overdue: 0, 'due-soon': 1, later: 2, done: 3 };
 const UNDO_MS = 12_000; // long enough to notice a mis-tap with wet hands / gloves
@@ -232,6 +242,7 @@ export default function TowerDetail() {
             scheduledDate,
             updatedAt: data.updatedAt ? toDate(data.updatedAt) : null,
             status: data.status ?? 'scheduled',
+            autoClosedBySystem: data.autoClosedBySystem === true,
             sessionType: data.sessionType,
             cars: data.cars ?? [],
           });
@@ -253,7 +264,7 @@ export default function TowerDetail() {
     for (const sess of sessions) {
       const bucket = dayBucket(sess.scheduledDate, now);
       if (bucket === 'today') t.push(...expandCars(sess, 'today').map(car => applyOverlay(car, overlay)));
-      else if (bucket === 'overdue' && (OPEN_STATUSES.has(sess.status) || closedTodayWithUnavailable(sess, now))) {
+      else if (bucket === 'overdue' && (sessionHasOpenWork(sess) ||closedTodayWithUnavailable(sess, now))) {
         m.push(...expandCars(sess, 'missed').map(car => applyOverlay(car, overlay)));
       }
       // Future days are not shown: the server refuses to complete them.
@@ -321,7 +332,7 @@ export default function TowerDetail() {
     try {
       const res = await postOrQueue<Record<string, unknown>>(`/api/session/${car.sessionId}`, {
         customerId: car.customerId, carPlate: car.carPlate, service: car.service, ...body,
-      });
+      }, { label: tapLabel(car, body), timeoutMs: TAP_TIMEOUT_MS });
       if (res.queued) refreshPending();
       // Online success shows up through the live session listener — no local patch needed.
       return res;
@@ -349,19 +360,21 @@ export default function TowerDetail() {
 
   const onUndo = useCallback(async () => {
     if (!undo) return;
-    const { car, logId, queuedId } = undo;
+    const { car, queuedId } = undo;
+    let { logId } = undo;
     setUndo(null);
     if (queuedId) {
-      // Still on the phone: drop it. If a replay already sent it there is no
-      // log id to reverse here, so say so rather than fail silently.
-      const dropped = await removeQueued(queuedId);
-      refreshPending();
-      if (!dropped) showDialog('Already sent · भेज दिया गया', `Flat ${car.unitNumber} was already sent as done. Ask your supervisor to undo it.`);
-      return;
+      const res = await undoQueuedClean(queuedId);
+      if (res.dropped) return;
+      if (!res.logId) {
+        showDialog('Already sent · भेज दिया गया', `Flat ${car.unitNumber} was already sent as done. Ask your supervisor to undo it.`);
+        return;
+      }
+      logId = res.logId; // it went out a moment ago; undo it on the server
     }
     // undo_car finds the row from the log itself; only customerId + logId are read.
     if (logId) await runAction(car, { action: 'undo_car', logId }, 'Unable to undo');
-  }, [undo, runAction, refreshPending]);
+  }, [undo, runAction]);
 
   const onSetUnavailable = useCallback((car: SessionCar, unavailable: boolean) => {
     if (!unavailable) {
@@ -507,7 +520,7 @@ export default function TowerDetail() {
         />
       )}
 
-      {undo ? <UndoBar key={undo.logId} undo={undo} bottom={insets.bottom} onUndo={onUndo} onExpire={clearUndo} /> : null}
+      {undo ? <UndoBar key={undo.logId ?? undo.queuedId}undo={undo} bottom={insets.bottom} onUndo={onUndo} onExpire={clearUndo} /> : null}
     </View>
   );
 }

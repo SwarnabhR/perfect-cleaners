@@ -82,8 +82,10 @@ export default function WorkersScreen() {
       } else {
         // Creates (or finds) the phone-auth user and the workers doc server-side.
         const idToken = await auth().currentUser?.getIdToken();
-        await adminPost('/api/admin/create-worker', { name: name.trim(), phone, idToken, password });
-        showDialog('Worker added', `${name.trim()} signs in with +91 ${phone} and the password you set. Share it with them in person.`);
+        const res = await adminPost<{ passwordKept?: boolean }>('/api/admin/create-worker', { name: name.trim(), phone, idToken, password });
+        showDialog('Worker added', res.passwordKept
+          ? `+91 ${phone} already had an account, so its existing password was kept. ${name.trim()} signs in the way they already do.`
+          : `${name.trim()} signs in with +91 ${phone} and the password you set. Share it with them in person.`);
       }
       setFormOpen(null);
     } catch (err) {

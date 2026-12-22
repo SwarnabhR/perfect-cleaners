@@ -4,7 +4,7 @@ import { router } from 'expo-router';
 import {
   GoogleSignin, isErrorWithCode, isSuccessResponse, statusCodes,
 } from '@react-native-google-signin/google-signin';
-import { ApiError, NetworkError, WEB_API_URL } from './webApi';
+import { ApiError, fetchJson, NetworkError, WEB_API_URL } from './webApi';
 import { cacheRole, KEY_ONBOARDING, KEY_ROLE, KEY_ROLES, resolveRoles } from './role';
 
 export const MIN_PASSWORD_LENGTH = 8;
@@ -62,17 +62,12 @@ export async function signInWithPassword(identifier: string, password: string) {
     return;
   }
 
-  let res: Awaited<ReturnType<typeof fetch>>;
-  try {
-    res = await fetch(`${WEB_API_URL}/api/auth/password-login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ identifier: id, password }),
-    });
-  } catch {
-    throw new NetworkError();
-  }
-  const data = (await res.json().catch(() => ({}))) as { token?: string; error?: string };
+  const res = await fetchJson(`${WEB_API_URL}/api/auth/password-login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ identifier: id, password }),
+  });
+  const data = (res.data ?? {}) as { token?: string; error?: string };
   if (!res.ok || !data.token) throw new ApiError(data.error ?? 'Sign-in failed. Please try again.', res.status);
   await auth().signInWithCustomToken(data.token);
 }
@@ -119,14 +114,30 @@ export async function signInWithGoogle(): Promise<boolean> {
   }
 }
 
+let signingOut = false;
+/** True while the person is signing out themselves, as opposed to their session being ended. */
+export const isSigningOut = () => signingOut;
+
 /** Signs out of Firebase and Google, so the next Google sign-in shows the account picker. */
 export async function signOutEverywhere() {
-  if (googleSignInAvailable) {
-    configureGoogle();
-    await GoogleSignin.signOut().catch(() => {});
+  signingOut = true;
+  try {
+    if (googleSignInAvailable) {
+      configureGoogle();
+      await GoogleSignin.signOut().catch(() => {});
+    }
+    await auth().signOut();
+    await AsyncStorage.removeItem(KEY_ROLES);
+  } finally {
+    // Auth listeners can fire a moment after signOut() resolves.
+    setTimeout(() => { signingOut = false; }, 1000);
   }
-  await auth().signOut();
-  await AsyncStorage.removeItem(KEY_ROLES);
+}
+
+/** Sign-out question, warning about taps that have not reached the server yet. */
+export function signOutMessage(question: string, pending: number): string {
+  if (pending === 0) return question;
+  return `${question}\n\n${pending} change${pending === 1 ? ' has' : 's have'} not been sent yet. ${pending === 1 ? 'It stays' : 'They stay'} on this phone and will be sent when you sign in here again.`;
 }
 
 /**

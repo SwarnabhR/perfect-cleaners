@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Bell, Shield, HelpCircle, Star, CalendarDays, MessageCircle, FileText } from 'lucide-react-native';
 import auth from '@react-native-firebase/auth';
-import { signOutEverywhere } from '../../../lib/authFlow';
+import { signOutEverywhere, signOutMessage } from '../../../lib/authFlow';
 import firestore from '@react-native-firebase/firestore';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { Worker } from '@pc/firebase';
@@ -53,7 +53,7 @@ export default function WorkerProfileTab() {
     setEmailDraft((worker as Worker & { email?: string }).email ?? '');
   }, [worker]);
 
-  const { isOnline } = useConnectivity();
+  const { isOnline, pending } = useConnectivity();
   const canSave = Boolean(uid && nameDraft.trim()) && !saved;
 
   function handleSaveProfile() {
@@ -71,7 +71,7 @@ export default function WorkerProfileTab() {
   }
 
   async function handleSignOut() {
-    showDialog('Sign out', 'Are you sure you want to sign out?', [
+    showDialog('Sign out', signOutMessage('Are you sure you want to sign out?', pending), [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Sign Out',

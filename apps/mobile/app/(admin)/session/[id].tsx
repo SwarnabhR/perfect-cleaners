@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { FlatList, View, ActivityIndicator, type ListRenderItemInfo } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import firestore from '@react-native-firebase/firestore';
+import { sessionHasOpenWork } from '@pc/firebase/src/worker';
 import { spacing } from '@pc/tokens';
 import AdminScreen from '../../../components/AdminScreen';
 import { showDialog } from '../../../components/AppDialog';
@@ -61,7 +62,8 @@ export default function SessionDetailScreen() {
     .sort((a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state] || (a.car.preferredTime ?? 99) - (b.car.preferredTime ?? 99)),
   [session, filter, search]);
 
-  const isOpen = session?.status === 'scheduled' || session?.status === 'inprogress';
+  // Includes a day the nightly cleanup marked missed: its cars can still be cleaned.
+  const isOpen = Boolean(session && sessionHasOpenWork(session));
   // The server refuses car actions on a future day.
   const actionable = Boolean(session && isOpen && dayBucket(toDate(session.scheduledDate), now) !== 'tomorrow'
     && dayBucket(toDate(session.scheduledDate), now) !== 'later');
@@ -102,7 +104,7 @@ export default function SessionDetailScreen() {
     if (!session) return;
     setBusy(true);
     try {
-      await ref().set({ status: 'missed', missedReason: reason, missedNotes: notes.trim(), updatedAt: firestore.FieldValue.serverTimestamp() }, { merge: true });
+      await ref().set({ status: 'missed', missedReason: reason, missedNotes: notes.trim(), autoClosedBySystem: false, updatedAt: firestore.FieldValue.serverTimestamp() }, { merge: true });
       setSheet(null);
 
       // Best-effort: tell the affected residents, naming the next cleaning day.
@@ -190,7 +192,7 @@ export default function SessionDetailScreen() {
           ListHeaderComponent={
             <View style={{ gap: spacing[3] }}>
               <Meta>
-                {done} / {total} done{(session.skippedCars ?? 0) > 0 ? ` · ${session.skippedCars} skipped` : ''}
+                {done} / {total} done{session.status === 'missed' && total > done ? ` · ${total - done} missed` : ''}{(session.skippedCars ?? 0) > 0 ? ` · ${session.skippedCars} skipped` : ''}
                 {session.sessionType === 'deep-clean' ? ' · deep clean' : ''}
               </Meta>
               <Bar value={total ? done / total : 0} />

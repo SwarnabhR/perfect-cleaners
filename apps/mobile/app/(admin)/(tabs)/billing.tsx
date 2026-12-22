@@ -91,7 +91,7 @@ export default function BillingScreen() {
         onPress: async () => {
           setMarking(key);
           try {
-            const res = await postOrQueue('/api/admin/record-payment', { ...body, customerName: name, amount });
+            const res = await postOrQueue('/api/admin/record-payment', { ...body, customerName: name, amount }, { label: `${name} · ${inr(amount)} payment` });
             if (res.queued) refreshPending();
             // Optimistic — the due is settled (or queued) either way.
             setSocietyDues(prev => prev.filter(d => d.id !== key));

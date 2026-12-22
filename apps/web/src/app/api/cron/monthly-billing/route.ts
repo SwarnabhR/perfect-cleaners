@@ -118,7 +118,15 @@ export async function GET(req: NextRequest) {
             : new Date(oneTimeRaw as Date | string | number))
           : new Date();
         const billingId = `${docSnap.id}_${billingDay.toISOString().split('T')[0]}${oneTimeDeepCleanDue ? '_deep' : ''}`;
-        await db.collection('billingRecords').doc(billingId).set({
+        const billRef = db.collection('billingRecords').doc(billingId);
+        // One transaction, on a fresh read: the new bill is added to whatever
+        // is still unpaid, and a payment recorded while this job runs counts.
+        const totalDue = await db.runTransaction(async tx => {
+        const [freshSnap, billSnap] = await Promise.all([tx.get(docSnap.ref), tx.get(billRef)]);
+        if (!freshSnap.exists || billSnap.exists) return null; // removed, or already billed by an overlapping run
+        const fresh = freshSnap.data()!;
+        const unpaid = fresh.paymentStatus === 'pending_payment' ? Number(fresh.pendingAmount ?? 0) : 0;
+        tx.set(billRef, {
           customerRecordId: docSnap.id,
           customerId:       record.customerId,
           societyId:        record.societyId,
@@ -131,10 +139,11 @@ export async function GET(req: NextRequest) {
           dueDate:          new Date(Date.now() + 5 * 24 * 60 * 60 * 1000),
         });
 
-        await db.collection('customerSocietyRecords').doc(docSnap.id).set(
+        tx.set(
+          docSnap.ref,
           {
             paymentStatus:   'pending_payment',
-            pendingAmount:   amount,
+            pendingAmount:   unpaid + amount,
             ...(baseDue && !baseCycleAlreadyBilled ? { lastBilledDate: FieldValue.serverTimestamp() } : {}),
             ...(baseDue && !baseCycleAlreadyBilled && frequency !== 'one-time' ? { nextBillingDate: firstOfNextMonth() } : {}),
             ...(frequency === 'one-time' && baseDue && !record.oneTimeBilled ? { oneTimeBilled: true } : {}),
@@ -144,6 +153,9 @@ export async function GET(req: NextRequest) {
           },
           { merge: true },
         );
+        return unpaid + amount;
+        });
+        if (totalDue === null) continue;
 
         const phone = record.customerPhone as string | undefined;
         if (phone) {
@@ -153,7 +165,7 @@ export async function GET(req: NextRequest) {
             recipientName: (record.customerName as string | undefined) ?? 'there',
             data: {
               customerId: record.customerId,
-              amount,
+              amount: totalDue,
               societyName: record.societyName,
             },
           });

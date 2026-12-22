@@ -48,9 +48,12 @@ export default function OperationsScreen() {
       const place = `${s.societyName ?? ''}${s.tower ? ` · ${s.tower}` : ''}` || 'Cleaning session';
       if (s.status === 'missed') {
         if (when.getTime() < cutoff) return;
+        const left = Math.max(0, (s.totalCars ?? 0) - (s.completedCars ?? 0));
         next.push({
-          id: d.id, kind: 'Missed session', severity: 'high', title: place,
-          detail: `${dateLabel(when)} — ${String(s.missedReason ?? '').replace(/_/g, ' ') || 'unknown reason'}`,
+          id: d.id, kind: s.missedReason === 'cars_left' ? 'Cars missed' : 'Missed session', severity: 'high', title: place,
+          detail: `${dateLabel(when)} — ${s.autoClosedBySystem && left > 0
+            ? `${left} of ${s.totalCars} car${s.totalCars === 1 ? '' : 's'} not cleaned`
+            : String(s.missedReason ?? '').replace(/_/g, ' ') || 'unknown reason'}`,
           href: { pathname: '/(admin)/session/[id]', params: { id: d.id } },
         });
         return;

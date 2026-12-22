@@ -480,6 +480,9 @@ export default function WorkersPage() {
     });
     const json = await res.json();
     if (!res.ok) throw new Error(json.error ?? 'Failed to add worker.');
+    if (json.passwordKept) {
+      window.alert('Worker added. This number already had an account, so its existing password was kept.');
+    }
   }
 
   async function handleDeleteWorker(workerId: string) {

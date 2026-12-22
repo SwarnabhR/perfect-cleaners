@@ -10,17 +10,13 @@ import { Building2, ChevronRight } from 'lucide-react-native';
 import auth from '@react-native-firebase/auth';
 import firestore from '@react-native-firebase/firestore';
 import type { Worker } from '@pc/firebase';
-import { getAssignedSocieties, resolveTowerGroups } from '@pc/firebase/src/worker';
+import { getAssignedSocieties, resolveTowerGroups, sessionHasOpenWork } from '@pc/firebase/src/worker';
 import type { TowerGroupSummary } from '@pc/firebase';
 import { typography, spacing, radii } from '@pc/tokens';
 import OfflineStrip from '../../../components/OfflineStrip';
 import { dayBucket, toDate, useNowTick } from '../../../lib/sessions';
 import { useConnectivity } from '../../../lib/connectivity';
 import { sun, say } from '../../../theme/worker';
-
-// A missed day only counts as work left while its session is still open; the
-// cleanup cron (or an admin) closes sessions as 'missed' / 'done'.
-const OPEN_STATUSES = new Set(['scheduled', 'inprogress']);
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -31,6 +27,7 @@ interface SessionSummary {
   tower: string;
   scheduledDate: Date;
   status: string;
+  autoClosedBySystem: boolean;
   totalCars: number;
   completedCars: number;
 }
@@ -77,6 +74,7 @@ export default function WorkerHome() {
             tower: data.tower ?? '',
             scheduledDate: sessionDate,
             status: data.status ?? 'scheduled',
+            autoClosedBySystem: data.autoClosedBySystem === true,
             totalCars: data.totalCars ?? (data.cars ?? []).length,
             completedCars: data.completedCars ?? 0,
           });
@@ -125,7 +123,7 @@ export default function WorkerHome() {
     for (const sess of adjusted) {
       const bucket = dayBucket(sess.scheduledDate, now);
       if (bucket === 'today') today.push(sess);
-      else if (bucket === 'overdue' && OPEN_STATUSES.has(sess.status)) missed.push(sess);
+      else if (bucket === 'overdue' && sessionHasOpenWork(sess)) missed.push(sess);
     }
     return {
       towerGroups: resolveTowerGroups(today),

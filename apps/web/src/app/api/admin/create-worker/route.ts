@@ -2,7 +2,7 @@ import { toErrMsg } from '@/lib/api-error';
 import { NextRequest, NextResponse } from 'next/server';
 import { FieldValue } from 'firebase-admin/firestore';
 import { adminAuth, adminFirestore } from '@/lib/firebase/admin';
-import { requireAdmin } from '@/lib/admin-server-auth';
+import { isAdminOrCustomerAccount, requireAdmin } from '@/lib/admin-server-auth';
 import { writeAdminAudit } from '@/lib/admin-audit';
 import { MIN_PASSWORD_LENGTH, staffEmailFor } from '@/lib/staff-email';
 
@@ -31,9 +31,11 @@ export async function POST(req: NextRequest) {
 
     // Find or create Firebase Auth user for this phone
     let uid: string;
+    let sharedAccount = false;
     try {
       const existing = await adminAuth().getUserByPhoneNumber(formattedPhone);
       uid = existing.uid;
+      sharedAccount = await isAdminOrCustomerAccount(uid);
     } catch (e: unknown) {
       if ((e as { code?: string })?.code === 'auth/user-not-found') {
         const created = await adminAuth().createUser({ phoneNumber: formattedPhone });
@@ -43,11 +45,20 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // This number already signs in an admin or a customer — or was mistyped.
+    if (sharedAccount && admin.role !== 'owner') {
+      return NextResponse.json({ error: 'This number already belongs to an admin or customer account. Check the number, or ask the owner to add this worker.' }, { status: 403 });
+    }
+
     // Workers sign in with phone number + password; Firebase password accounts
     // need an email, so a phone-only account gets a placeholder staff address.
-    if (typeof password === 'string') {
+    // Someone who already has an account keeps their own password: even an
+    // owner has to reset that deliberately, from "Set password".
+    const passwordKept = sharedAccount && typeof password === 'string';
+    if (typeof password === 'string' && !sharedAccount) {
       const user = await adminAuth().getUser(uid);
       await adminAuth().updateUser(uid, { email: user.email ?? staffEmailFor(uid), password });
+      await adminAuth().revokeRefreshTokens(uid);
     }
 
     const db = adminFirestore();
@@ -62,7 +73,7 @@ export async function POST(req: NextRequest) {
       // Ensure the customer doc has role: 'worker' (may have been missing)
       await customerRef.set({ role: 'worker', name: name.trim(), phone: formattedPhone }, { merge: true });
       await writeAdminAudit({ adminId: admin.uid, action: 'worker.updated', entityType: 'worker', entityId: uid, summary: `Updated worker ${name.trim()}`, before: snap.data(), after: { name: name.trim(), phone: formattedPhone } });
-      return NextResponse.json({ uid, updated: true });
+      return NextResponse.json({ uid, updated: true, passwordKept });
     }
 
     // Create the workers document
@@ -88,7 +99,7 @@ export async function POST(req: NextRequest) {
 
     await writeAdminAudit({ adminId: admin.uid, action: 'worker.created', entityType: 'worker', entityId: uid, summary: `Created worker ${name.trim()}`, after: { name: name.trim(), phone: formattedPhone } });
 
-    return NextResponse.json({ uid, created: true });
+    return NextResponse.json({ uid, created: true, passwordKept });
   } catch (err: unknown) {
     if (err instanceof Error && (err.message === 'UNAUTHORIZED' || err.message === 'FORBIDDEN')) {
       return NextResponse.json({ error: err.message === 'UNAUTHORIZED' ? 'Unauthorized.' : 'Forbidden.' }, { status: err.message === 'UNAUTHORIZED' ? 401 : 403 });

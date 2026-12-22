@@ -3,6 +3,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { FieldValue } from 'firebase-admin/firestore';
 import { adminFirestore, adminAuth } from '@/lib/firebase/admin';
 import { resyncUpcomingSessions } from '@/lib/resync-sessions';
+import { isSameIstDay } from '@pc/firebase/src/societyCars';
+import { startOfIstDay } from '@pc/firebase/src/sessionTime';
 
 interface RescheduledSlot { date: unknown; fromTime?: number; toTime: number; }
 
@@ -11,10 +13,6 @@ function tsToDate(v: unknown): Date {
   return val && typeof (val as { toDate?: () => Date }).toDate === 'function'
     ? (val as { toDate: () => Date }).toDate()
     : new Date(val as string | number | Date);
-}
-
-function isSameCalendarDay(a: Date, b: Date): boolean {
-  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 }
 
 export async function POST(req: NextRequest) {
@@ -52,9 +50,9 @@ export async function POST(req: NextRequest) {
       if (!dateRaw) return NextResponse.json({ error: 'date is required.' }, { status: 400 });
       const date = new Date(dateRaw);
       const skipDates = ((record.skipDates as unknown[] | undefined) ?? []).map(tsToDate);
-      const alreadySkipped = skipDates.some(d => isSameCalendarDay(d, date));
+      const alreadySkipped = skipDates.some(d => isSameIstDay(d, date));
       update.skipDates = alreadySkipped
-        ? skipDates.filter(d => !isSameCalendarDay(d, date))
+        ? skipDates.filter(d => !isSameIstDay(d, date))
         : [...skipDates, date];
 
     } else if (action === 'permanentTime') {
@@ -92,7 +90,7 @@ export async function POST(req: NextRequest) {
         }
         if (frequency === 'one-time') {
           const date = new Date(body.date);
-          if (Number.isNaN(date.getTime()) || date < new Date(new Date().setHours(0, 0, 0, 0))) {
+          if (Number.isNaN(date.getTime()) || date < startOfIstDay(new Date())) {
             return NextResponse.json({ error: 'A valid current or future date is required.' }, { status: 400 });
           }
           update.deepCleanOneTimeScheduledDate = date;
@@ -111,9 +109,9 @@ export async function POST(req: NextRequest) {
       }
       const date = new Date(dateRaw);
       const existingSlots = ((record.rescheduledSlots as RescheduledSlot[] | undefined) ?? []);
-      const existing = existingSlots.find(s => isSameCalendarDay(tsToDate(s.date), date));
+      const existing = existingSlots.find(s => isSameIstDay(tsToDate(s.date), date));
       update.rescheduledSlots = existing
-        ? existingSlots.map(s => isSameCalendarDay(tsToDate(s.date), date) ? { ...s, toTime } : s)
+        ? existingSlots.map(s => isSameIstDay(tsToDate(s.date), date) ? { ...s, toTime } : s)
         : [...existingSlots, { date, fromTime: (record.permanentTime as number | undefined) ?? (record.preferredCleaningTime as number | undefined) ?? 9, toTime }];
 
     } else if (action === 'clearReschedule') {
@@ -121,7 +119,7 @@ export async function POST(req: NextRequest) {
       if (!dateRaw) return NextResponse.json({ error: 'date is required.' }, { status: 400 });
       const date = new Date(dateRaw);
       const existingSlots = ((record.rescheduledSlots as RescheduledSlot[] | undefined) ?? []);
-      update.rescheduledSlots = existingSlots.filter(s => !isSameCalendarDay(tsToDate(s.date), date));
+      update.rescheduledSlots = existingSlots.filter(s => !isSameIstDay(tsToDate(s.date), date));
 
     } else {
       return NextResponse.json({ error: 'Unknown action.' }, { status: 400 });
