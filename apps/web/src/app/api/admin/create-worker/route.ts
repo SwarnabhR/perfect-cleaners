@@ -4,11 +4,12 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { adminAuth, adminFirestore } from '@/lib/firebase/admin';
 import { isAdminOrCustomerAccount, requireAdmin } from '@/lib/admin-server-auth';
 import { writeAdminAudit } from '@/lib/admin-audit';
+import { claimUsername, UsernameError } from '@/lib/username';
 import { MIN_PASSWORD_LENGTH, staffEmailFor } from '@/lib/staff-email';
 
 export async function POST(req: NextRequest) {
   try {
-    const { name, phone, idToken, password } = await req.json();
+    const { name, phone, idToken, password, username } = await req.json();
 
     if (!name?.trim() || !phone || !idToken) {
       return NextResponse.json({ error: 'name, phone, and idToken are required.' }, { status: 400 });
@@ -28,6 +29,13 @@ export async function POST(req: NextRequest) {
     const admin = await requireAdmin(`Bearer ${idToken}`, ['operations']);
 
     const formattedPhone = `+91${digits}`;
+
+    // Checked before anything is created, so a taken name leaves nothing behind.
+    const wantsUsername = typeof username === 'string' && username.trim() !== '';
+    if (wantsUsername) {
+      const holder = await adminAuth().getUserByPhoneNumber(formattedPhone).then(u => u.uid, () => null);
+      await claimUsername(holder, username, { checkOnly: true });
+    }
 
     // Find or create Firebase Auth user for this phone
     let uid: string;
@@ -73,6 +81,7 @@ export async function POST(req: NextRequest) {
       // Ensure the customer doc has role: 'worker' (may have been missing)
       await customerRef.set({ role: 'worker', name: name.trim(), phone: formattedPhone }, { merge: true });
       await writeAdminAudit({ adminId: admin.uid, action: 'worker.updated', entityType: 'worker', entityId: uid, summary: `Updated worker ${name.trim()}`, before: snap.data(), after: { name: name.trim(), phone: formattedPhone } });
+      if (wantsUsername) await claimUsername(uid, username);
       return NextResponse.json({ uid, updated: true, passwordKept });
     }
 
@@ -99,8 +108,11 @@ export async function POST(req: NextRequest) {
 
     await writeAdminAudit({ adminId: admin.uid, action: 'worker.created', entityType: 'worker', entityId: uid, summary: `Created worker ${name.trim()}`, after: { name: name.trim(), phone: formattedPhone } });
 
+    if (wantsUsername) await claimUsername(uid, username);
+
     return NextResponse.json({ uid, created: true, passwordKept });
   } catch (err: unknown) {
+    if (err instanceof UsernameError) return NextResponse.json({ error: err.message }, { status: err.status });
     if (err instanceof Error && (err.message === 'UNAUTHORIZED' || err.message === 'FORBIDDEN')) {
       return NextResponse.json({ error: err.message === 'UNAUTHORIZED' ? 'Unauthorized.' : 'Forbidden.' }, { status: err.message === 'UNAUTHORIZED' ? 401 : 403 });
     }

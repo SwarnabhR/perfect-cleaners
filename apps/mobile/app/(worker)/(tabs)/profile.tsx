@@ -14,6 +14,7 @@ import { useThemeColors } from '../../../theme';
 import { useSharedStyles } from '../../../theme/sharedStyles';
 import TabTopBar from '../../../components/TabTopBar';
 import RoleSwitcher from '../../../components/RoleSwitcher';
+import SignInMethods from '../../../components/SignInMethods';
 import { Group, Row } from '../../../components/RowGroup';
 import { WEB_API_URL } from '../../../lib/webApi';
 import { useConnectivity } from '../../../lib/connectivity';
@@ -176,6 +177,10 @@ export default function WorkerProfileTab() {
             {saved && !isOnline && (
               <Text style={[s.formNote, { color: c.fg3 }]}>Saved on this phone. It will sync when you are back online.</Text>
             )}
+          </View>
+
+          <View style={{ paddingHorizontal: spacing[5], marginBottom: spacing[4] }}>
+            <SignInMethods username={worker?.username} />
           </View>
 
           <Group header="Account">

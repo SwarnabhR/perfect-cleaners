@@ -10,7 +10,7 @@ import { Building2, ChevronRight } from 'lucide-react-native';
 import auth from '@react-native-firebase/auth';
 import firestore from '@react-native-firebase/firestore';
 import type { Worker } from '@pc/firebase';
-import { getAssignedSocieties, resolveTowerGroups, sessionHasOpenWork } from '@pc/firebase/src/worker';
+import { resolveTodaysSocieties, resolveTowerGroups, sessionHasOpenWork } from '@pc/firebase/src/worker';
 import type { TowerGroupSummary } from '@pc/firebase';
 import { typography, spacing, radii } from '@pc/tokens';
 import OfflineStrip from '../../../components/OfflineStrip';
@@ -138,7 +138,10 @@ export default function WorkerHome() {
   const pct = total > 0 ? Math.round((done / total) * 100) : 0;
   const left = Math.max(total - done, 0);
 
-  const assignedSocieties = worker ? getAssignedSocieties(worker) : [];
+  // Being on a tower's roster is enough to have work here, whether or not an
+  // admin also set the worker's own society list.
+  const assignedSocieties = worker ? resolveTodaysSocieties(worker, sessions) : [];
+  const hasWork = towerGroups.length > 0 || missedGroups.length > 0;
 
   const hour      = now.getHours();
   const greeting  = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
@@ -206,7 +209,7 @@ export default function WorkerHome() {
 
       <OfflineStrip />
 
-      {assignedSocieties.length === 0 ? (
+      {!loading && !hasWork && assignedSocieties.length === 0 ? (
         <View style={s.noSociety}>
           <Building2 size={32} color={sun.textSec} strokeWidth={1.75} />
           <Text style={s.noSocietyTitle}>No society assigned</Text>

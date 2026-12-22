@@ -100,6 +100,7 @@ export interface Worker {
   id: string;
   name: string;
   phone: string;
+  username?: string;       // sign-in name; set through /api/auth/username only
   avatarUrl?: string;
   location?: GeoPoint;
   isOnline: boolean;

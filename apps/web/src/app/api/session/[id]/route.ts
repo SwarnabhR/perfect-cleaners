@@ -454,13 +454,15 @@ export async function POST(
         const restoredCar = { ...cars[idx] };
         const legacyService = (data.sessionType as string | undefined) === 'deep-clean' ? 'deepClean' : 'wash';
         const services = { ...((restoredCar.services as Record<string, Record<string, unknown>> | undefined) ?? { [legacyService]: { status: restoredCar.status } }) };
+        // Read before this task is reset: only a car that was fully finished
+        // comes off the worker's job totals (completedCars counts tasks).
+        const priorRequiredTasks = Object.values(services).filter(item => item.status !== 'skipped');
+        const wasRowDone = priorRequiredTasks.length > 0 && priorRequiredTasks.every(item => item.status === 'done');
         const task = { ...(services[loggedService] ?? {}) };
         delete task.cleanedBy;
         delete task.cleanedAt;
         task.status = 'pending';
         services[loggedService] = task;
-        const priorRequiredTasks = Object.values(services).filter(item => item.status !== 'skipped');
-        const wasRowDone = priorRequiredTasks.length > 0 && priorRequiredTasks.every(item => item.status === 'done');
         const requiredTasks = Object.values(services).filter(item => item.status !== 'skipped');
         const rowDone = requiredTasks.length > 0 && requiredTasks.every(item => item.status === 'done');
         restoredCar.services = services;

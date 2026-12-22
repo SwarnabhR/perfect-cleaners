@@ -9,6 +9,10 @@ import { cacheRole, KEY_ONBOARDING, KEY_ROLE, KEY_ROLES, resolveRoles } from './
 
 export const MIN_PASSWORD_LENGTH = 8;
 
+/** Same rule as the web API (apps/web/src/lib/username.ts). */
+export const USERNAME_RE = /^[a-z][a-z0-9._]{2,19}$/;
+export const USERNAME_HELP = 'Use 3 to 20 letters, numbers, dots or underscores, starting with a letter.';
+
 const GOOGLE_WEB_CLIENT_ID = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID ?? '';
 export const googleSignInAvailable = GOOGLE_WEB_CLIENT_ID.length > 0;
 
@@ -43,6 +47,10 @@ export function authErrorMessage(err: unknown): string {
       return 'Too many attempts. Wait a few minutes and try again.';
     case 'auth/network-request-failed':
       return 'No connection. Check your internet and try again.';
+    case 'auth/credential-already-in-use':
+      return 'This Gmail is already used by another account. Choose a different one, or ask your manager for help.';
+    case 'auth/provider-already-linked':
+      return 'A Gmail account is already linked. Unlink it first.';
     case 'auth/account-exists-with-different-credential':
       return 'This email already has a password account. Sign in with your password.';
     default:
@@ -51,7 +59,7 @@ export function authErrorMessage(err: unknown): string {
 }
 
 /**
- * Email signs in directly with Firebase. A phone number or admin username is
+ * Email signs in directly with Firebase. A phone number or staff username is
  * checked by the web API, which answers with a custom token: the account's
  * email never reaches the device.
  */
@@ -80,38 +88,90 @@ export async function signUpWithEmail(email: string, password: string) {
 export async function sendPasswordReset(identifier: string) {
   const id = identifier.trim();
   if (!id.includes('@')) {
-    throw new AuthFlowError('Workers: ask your manager to reset your password from the admin app. Others: enter your email to get a reset link.');
+    throw new AuthFlowError('Staff: ask your manager to reset your password. Others: enter your email to get a reset link.');
   }
   await auth().sendPasswordResetEmail(id);
 }
 
-/** Returns false when the user closed the Google account picker. */
-export async function signInWithGoogle(): Promise<boolean> {
+/** Opens the Google account picker. Null when the user closed it. */
+async function pickGoogleCredential() {
   if (!googleSignInAvailable) {
-    throw new AuthFlowError('Google sign-in is not set up for this build yet. Use your email or phone and password.');
+    throw new AuthFlowError('Google sign-in is not set up for this build yet. Use your username or phone and password.');
   }
   configureGoogle();
   try {
     await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
     const res = await GoogleSignin.signIn();
-    if (!isSuccessResponse(res)) return false;
+    if (!isSuccessResponse(res)) return null;
     const idToken = res.data.idToken;
     if (!idToken) throw new AuthFlowError('Google did not return a sign-in token. Please try again.');
-    await auth().signInWithCredential(auth.GoogleAuthProvider.credential(idToken));
-    return true;
+    return auth.GoogleAuthProvider.credential(idToken);
   } catch (err) {
     if (isErrorWithCode(err)) {
-      if (err.code === statusCodes.IN_PROGRESS) return false;
+      if (err.code === statusCodes.IN_PROGRESS) return null;
       if (err.code === statusCodes.PLAY_SERVICES_NOT_AVAILABLE) {
         throw new AuthFlowError('Google Play services is not available on this phone.');
       }
       // DEVELOPER_ERROR: the app's SHA-1 or web client ID is not registered in Firebase.
       if (String(err.code) === '10' || err.code === 'DEVELOPER_ERROR') {
-        throw new AuthFlowError('Google sign-in is not configured for this app build. Use your email or phone and password.');
+        throw new AuthFlowError('Google sign-in is not configured for this app build. Use your username or phone and password.');
       }
     }
     throw err;
   }
+}
+
+/** 'new' means this Gmail had no account, so Firebase just made an empty one. */
+export async function signInWithGoogle(): Promise<'cancelled' | 'existing' | 'new'> {
+  const credential = await pickGoogleCredential();
+  if (!credential) return 'cancelled';
+  const res = await auth().signInWithCredential(credential);
+  return res.additionalUserInfo?.isNewUser ? 'new' : 'existing';
+}
+
+/**
+ * Removes the empty account a first Google sign-in just made. Left in place it
+ * would hold on to the Gmail, and staff could never link it to their own account.
+ */
+export async function discardNewGoogleAccount() {
+  signingOut = true;
+  try {
+    await auth().currentUser?.delete();
+    await GoogleSignin.signOut().catch(() => {});
+  } finally {
+    setTimeout(() => { signingOut = false; }, 1000);
+  }
+}
+
+const GOOGLE = 'google.com';
+
+export const linkedGoogleEmail = (): string | null =>
+  auth().currentUser?.providerData.find(p => p.providerId === GOOGLE)?.email ?? null;
+
+/** Attaches a Gmail account to the signed-in user. False when the picker was closed. */
+export async function linkGoogle(): Promise<boolean> {
+  const user = auth().currentUser;
+  if (!user) throw new AuthFlowError('You are signed out. Please sign in again.');
+  // Forget the last pick, so the person always chooses which Gmail to link.
+  if (googleSignInAvailable) {
+    configureGoogle();
+    await GoogleSignin.signOut().catch(() => {});
+  }
+  const credential = await pickGoogleCredential();
+  if (!credential) return false;
+  await user.linkWithCredential(credential);
+  await user.reload();
+  return true;
+}
+
+export async function unlinkGoogle() {
+  const user = auth().currentUser;
+  if (!user) throw new AuthFlowError('You are signed out. Please sign in again.');
+  if (!user.providerData.some(p => p.providerId === 'password')) {
+    throw new AuthFlowError('You have no password yet, so Gmail is your only way in. Ask your manager to set a password first.');
+  }
+  await user.unlink(GOOGLE);
+  await user.reload();
 }
 
 let signingOut = false;

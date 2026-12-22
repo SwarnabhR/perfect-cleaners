@@ -5,6 +5,7 @@ import firestore from '@react-native-firebase/firestore';
 import { spacing } from '@pc/tokens';
 import AdminScreen from '../../components/AdminScreen';
 import { showDialog } from '../../components/AppDialog';
+import SignInMethods from '../../components/SignInMethods';
 import { TimeField } from '../../components/TimePicker';
 import { Btn, Card, Field, Meta, Mono, ToggleRow, listStyle } from '../../components/admin/kit';
 import { useThemeColors } from '../../theme';
@@ -66,6 +67,12 @@ export default function SettingsScreen() {
   // ── App sign-in: link this admin's phone (same as the web settings card) ──
   const [linked, setLinked] = useState<string | null>(() => auth().currentUser?.phoneNumber ?? null);
   const [phone, setPhone] = useState('');
+  const [username, setUsername] = useState<string>();
+  useEffect(() => {
+    const uid = auth().currentUser?.uid;
+    if (!uid) return;
+    return firestore().collection('admins').doc(uid).onSnapshot(snap => setUsername(snap.data()?.username), () => {});
+  }, []);
   const [linking, setLinking] = useState(false);
   const phoneOk = /^[6-9]\d{9}$/.test(phone);
 
@@ -136,10 +143,12 @@ export default function SettingsScreen() {
           <Btn label="Save settings" onPress={save} />
         </View>
 
+        <SignInMethods username={username} />
+
         <Card style={{ gap: spacing[3] }}>
-          <Mono>APP SIGN-IN</Mono>
+          <Mono>PHONE SIGN-IN</Mono>
           <Meta>
-            Sign in with your username, email or phone number, plus your admin password. Link your number here to use it as a login.
+            Link your number here to sign in with it and your admin password.
           </Meta>
           <Meta color={c.fg}>{linked ? `Linked number: ${linked}` : 'No number linked yet.'}</Meta>
           <Field

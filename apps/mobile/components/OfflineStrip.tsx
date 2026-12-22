@@ -11,7 +11,7 @@ export default function OfflineStrip() {
   const c = useThemeColors();
   const { isOnline, pending, syncing } = useConnectivity();
 
-  if (isOnline && pending === 0 && !syncing) return null;
+  if (isOnline && pending === 0) return null;
 
   const label = !isOnline
     ? `OFFLINE${pending > 0 ? ` · ${pending} QUEUED` : ''}`

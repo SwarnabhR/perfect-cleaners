@@ -13,7 +13,7 @@ import { useSharedStyles } from '../../theme/sharedStyles';
 import AuthScreenShell from '../../components/AuthScreenShell';
 import BrandLogo from '../../components/BrandLogo';
 import {
-  MIN_PASSWORD_LENGTH, authErrorMessage, routeAfterSignIn, sendPasswordReset,
+  MIN_PASSWORD_LENGTH, authErrorMessage, discardNewGoogleAccount, routeAfterSignIn, sendPasswordReset,
   signInWithGoogle, signInWithPassword, signUpWithEmail,
 } from '../../lib/authFlow';
 
@@ -69,7 +69,9 @@ export default function LoginScreen() {
     if (busy) return;
     setBusy('google');
     try {
-      if (await signInWithGoogle()) await finish();
+      const result = await signInWithGoogle();
+      if (result === 'existing') await finish();
+      if (result === 'new') askNewGoogleAccount();
     } catch (err) {
       showDialog('Google sign-in failed', authErrorMessage(err));
     } finally {
@@ -77,10 +79,29 @@ export default function LoginScreen() {
     }
   }
 
+  // Staff who have not linked their Gmail yet would otherwise land in an empty
+  // customer account, with no hint why their work is missing.
+  function askNewGoogleAccount() {
+    const run = (task: () => Promise<void>) => async () => {
+      setBusy('google');
+      try { await task(); }
+      catch (err) { showDialog('Google sign-in failed', authErrorMessage(err)); }
+      finally { setBusy(null); }
+    };
+    showDialog(
+      'Gmail not linked yet',
+      'Staff: sign in with your username and password, then link this Gmail from your profile. Customers can create a new account with it.',
+      [
+        { text: 'Use username', style: 'cancel', onPress: run(discardNewGoogleAccount) },
+        { text: 'New account', onPress: run(finish) },
+      ],
+    );
+  }
+
   async function handleForgot() {
     if (busy) return;
     if (!identifier.trim()) {
-      showDialog('Forgot password', 'Enter your email above, then tap Forgot password again. Workers: ask your manager to reset it.');
+      showDialog('Forgot password', 'Enter your email above, then tap Forgot password again. Staff: ask your manager to reset it.');
       return;
     }
     setBusy('reset');
@@ -111,12 +132,12 @@ export default function LoginScreen() {
       </View>
 
       <View style={s.form}>
-        <Text style={ss.fieldLabel}>{signup ? 'EMAIL' : 'EMAIL, PHONE OR USERNAME'}</Text>
+        <Text style={ss.fieldLabel}>{signup ? 'EMAIL' : 'USERNAME, PHONE OR EMAIL'}</Text>
         <TextInput
           style={[ss.formInput, s.input]}
           value={identifier}
           onChangeText={setIdentifier}
-          placeholder={signup ? 'you@example.com' : 'you@example.com or 98765 43210'}
+          placeholder={signup ? 'you@example.com' : 'Username or 98765 43210'}
           placeholderTextColor={c.fg4}
           keyboardType="email-address"
           autoCapitalize="none"
@@ -220,7 +241,7 @@ export default function LoginScreen() {
 
         {!signup ? (
           <Text style={[s.disclaimer, { color: c.fg4 }]}>
-            Staff: sign in with your registered phone number and the password your manager set.
+            Staff: sign in with your username or phone number and the password your manager set.
           </Text>
         ) : null}
 

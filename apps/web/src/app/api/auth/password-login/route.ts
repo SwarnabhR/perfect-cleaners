@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { adminAuth, adminFirestore } from '@/lib/firebase/admin';
+import { adminAuth } from '@/lib/firebase/admin';
 import { clientIpKey, overRateLimit } from '@/lib/rate-limit';
 import { indianMobileDigits } from '@/lib/staff-email';
+import { emailForUsername } from '@/lib/username';
 import { toErrMsg } from '@/lib/api-error';
 
 // One sign-in for every account: the identifier may be an email, a +91 mobile
-// number or an admin username. Phone numbers and usernames are mapped to the
+// number or a staff username. Phone numbers and usernames are mapped to the
 // account's email server-side (that lookup needs the Admin SDK), the password
 // is checked against Firebase Auth here, and the client gets a custom token.
 // The email itself is never returned, so a phone number can't be used to
@@ -27,9 +28,7 @@ async function emailFor(identifier: string): Promise<string | null> {
     }
   }
 
-  const snap = await adminFirestore().collection('admins')
-    .where('username', '==', id.toLowerCase()).limit(1).get();
-  return snap.empty ? null : ((snap.docs[0].data().email as string | undefined) ?? null);
+  return emailForUsername(id);
 }
 
 export async function POST(req: NextRequest) {

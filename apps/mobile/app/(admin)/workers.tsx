@@ -13,10 +13,10 @@ import {
 import { useThemeColors } from '../../theme';
 import { adminPost } from '../../lib/webApi';
 import { toDate } from '../../lib/sessions';
-import { MIN_PASSWORD_LENGTH } from '../../lib/authFlow';
+import { MIN_PASSWORD_LENGTH, USERNAME_HELP, USERNAME_RE } from '../../lib/authFlow';
 
 interface WorkerRow {
-  id: string; name?: string; phone?: string; isOnline?: boolean; activeBookingId?: string | null;
+  id: string; name?: string; username?: string; phone?: string; isOnline?: boolean; activeBookingId?: string | null;
   rating?: number; totalJobs?: number; carsCompletedToday?: number; createdAt?: unknown;
   assignedSocietyIds?: string[]; assignedSocietyNames?: string[]; assignedSocietyId?: string | null; assignedSocietyName?: string | null;
 }
@@ -39,6 +39,7 @@ export default function WorkersScreen() {
   const [selectedId, setSelectedId] = useState<string | null>(params.id ?? null);
   const [formOpen, setFormOpen] = useState<'add' | 'edit' | 'password' | null>(null);
   const [name, setName] = useState('');
+  const [username, setUsername] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [picked, setPicked] = useState<string[]>([]);
@@ -59,33 +60,36 @@ export default function WorkersScreen() {
 
   const q = search.trim().toLowerCase();
   const shown = useMemo(() => workers.filter(w =>
-    (!q || (w.name ?? '').toLowerCase().includes(q) || (w.phone ?? '').includes(q))
+    (!q || (w.name ?? '').toLowerCase().includes(q) || (w.username ?? '').includes(q) || (w.phone ?? '').includes(q))
     && (filter === 'All' || statusOf(w) === filter)), [workers, q, filter]);
 
   const online = workers.filter(w => w.isOnline).length;
   const avg = workers.length ? (workers.reduce((n, w) => n + (w.rating ?? 0), 0) / workers.length).toFixed(1) : '—';
 
-  function openAdd() { setName(''); setPhone(''); setPassword(''); setFormOpen('add'); }
+  function openAdd() { setName(''); setUsername(''); setPhone(''); setPassword(''); setFormOpen('add'); }
   function openPassword() { setPassword(''); setFormOpen('password'); }
-  function openEdit(w: WorkerRow) { setName(w.name ?? ''); setPhone((w.phone ?? '').replace(/\D/g, '').slice(-10)); setFormOpen('edit'); }
+  function openEdit(w: WorkerRow) { setName(w.name ?? ''); setUsername(w.username ?? ''); setPhone((w.phone ?? '').replace(/\D/g, '').slice(-10)); setFormOpen('edit'); }
 
   async function saveForm() {
     if (formOpen === 'password') { await savePassword(); return; }
     if (!name.trim()) { showDialog('Name required', 'Enter the worker\'s name.'); return; }
     // Indian mobiles are 10 digits starting 6–9; Firebase Auth rejects anything else.
     if (!/^[6-9]\d{9}$/.test(phone)) { showDialog('Check phone', 'Enter a 10-digit mobile number starting with 6, 7, 8 or 9.'); return; }
+    if (username ? !USERNAME_RE.test(username) : Boolean(formOpen === 'edit' && selected?.username)) { showDialog('Check username', USERNAME_HELP); return; }
     if (formOpen === 'add' && password.length < MIN_PASSWORD_LENGTH) { showDialog('Check password', `Set a sign-in password of at least ${MIN_PASSWORD_LENGTH} characters.`); return; }
     setBusy(true);
     try {
       if (formOpen === 'edit' && selected) {
+        // First, because the server can refuse it (name already taken).
+        if (username && username !== selected.username) await adminPost('/api/auth/username', { uid: selected.id, username });
         await firestore().collection('workers').doc(selected.id).update({ name: name.trim(), phone: `+91${phone}` });
       } else {
         // Creates (or finds) the phone-auth user and the workers doc server-side.
         const idToken = await auth().currentUser?.getIdToken();
-        const res = await adminPost<{ passwordKept?: boolean }>('/api/admin/create-worker', { name: name.trim(), phone, idToken, password });
+        const res = await adminPost<{ passwordKept?: boolean }>('/api/admin/create-worker', { name: name.trim(), phone, idToken, password, username: username || undefined });
         showDialog('Worker added', res.passwordKept
           ? `+91 ${phone} already had an account, so its existing password was kept. ${name.trim()} signs in the way they already do.`
-          : `${name.trim()} signs in with +91 ${phone} and the password you set. Share it with them in person.`);
+          : `${name.trim()} signs in with ${username ? `username ${username} or ` : ''}+91 ${phone} and the password you set. Share it with them in person.`);
       }
       setFormOpen(null);
     } catch (err) {
@@ -102,7 +106,7 @@ export default function WorkersScreen() {
     try {
       await adminPost('/api/admin/set-worker-password', { uid: selected.id, password });
       setFormOpen(null);
-      showDialog('Password set', `${selected.name ?? 'The worker'} can now sign in with ${selected.phone ?? 'their phone number'} and this password. Any phone they were signed in on is signed out.`);
+      showDialog('Password set', `${selected.name ?? 'The worker'} can now sign in with ${selected.username ?? selected.phone ?? 'their phone number'} and this password. Any phone they were signed in on is signed out.`);
     } catch (err) {
       showDialog('Could not set password', err instanceof Error ? err.message : 'Please try again.');
     } finally {
@@ -173,7 +177,7 @@ export default function WorkersScreen() {
                 <Stat label="ON DUTY" value={String(online)} />
                 <Stat label="AVG RATING" value={avg} />
               </StatGrid>
-              <SearchBox value={search} onChangeText={setSearch} placeholder="Search name or phone" />
+              <SearchBox value={search} onChangeText={setSearch} placeholder="Search name, username or phone" />
               <Chips>
                 {(['All', 'Available', 'On job', 'Off today'] as StatusFilter[]).map(f => <Chip key={f} label={f} active={filter === f} onPress={() => setFilter(f)} />)}
               </Chips>
@@ -190,6 +194,7 @@ export default function WorkersScreen() {
                   <Title>{w.name || '—'}</Title>
                   <CallBtn phone={w.phone} name={w.name} />
                 </Row>
+                {w.username ? <Mono>@{w.username}</Mono> : null}
                 <Mono color={st === 'Available' ? c.success : st === 'On job' ? c.warning : c.fg3}>{st.toUpperCase()}</Mono>
                 <Meta>{names.length ? names.join(', ') : 'No society assigned'}</Meta>
                 <Mono>{w.carsCompletedToday ?? 0} CARS TODAY · {w.totalJobs ?? 0} JOBS · {typeof w.rating === 'number' ? `${w.rating.toFixed(1)}★` : 'NO RATING'}</Mono>
@@ -222,6 +227,7 @@ export default function WorkersScreen() {
               <Stat label="JOBS DONE" value={String(selected.totalJobs ?? 0)} />
               <Stat label="CARS TODAY" value={String(selected.carsCompletedToday ?? 0)} />
             </StatGrid>
+            <KV label="Username" value={selected.username ?? 'Not set'} />
             <KV label="Rating" value={typeof selected.rating === 'number' ? `${selected.rating.toFixed(1)} / 5` : '—'} />
             <KV label="Joined" value={selected.createdAt ? toDate(selected.createdAt).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }) : '—'} />
             <Mono>ASSIGNED SOCIETIES</Mono>
@@ -264,11 +270,20 @@ export default function WorkersScreen() {
               autoCorrect={false}
               autoFocus
             />
-            <Meta>The worker signs in with {selected?.phone ?? 'their phone number'} and this password. Setting it signs them out everywhere.</Meta>
+            <Meta>The worker signs in with {selected?.username ?? selected?.phone ?? 'their phone number'} and this password. Setting it signs them out everywhere.</Meta>
           </>
         ) : (
           <>
             <Field label="FULL NAME" value={name} onChangeText={setName} placeholder="Ravi Kumar" autoFocus />
+            <Field
+              label="USERNAME"
+              value={username}
+              onChangeText={t => setUsername(t.toLowerCase().replace(/\s/g, ''))}
+              placeholder="ravi.kumar"
+              autoCapitalize="none"
+              autoCorrect={false}
+              maxLength={20}
+            />
             <Field
               label="MOBILE NUMBER (+91)"
               value={phone}
@@ -287,7 +302,7 @@ export default function WorkersScreen() {
                   autoCapitalize="none"
                   autoCorrect={false}
                 />
-                <Meta>The worker signs in to this app with this number and password.</Meta>
+                <Meta>The worker signs in with their username or this number, and this password.</Meta>
               </>
             ) : null}
           </>
