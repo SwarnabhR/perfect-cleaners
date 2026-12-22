@@ -472,10 +472,13 @@ export interface CleaningSession {
   // 'inprogress' via the admin's manual "Emergency start" button instead.
   startedBySystem?: boolean;
   completedAt?: Date;
-  // 'session_expired' is written only by the cleanup-sessions cron when a
-  // 'scheduled' session's date passes without it ever starting; the other
+  // 'session_expired' (never started) and 'cars_left' (started, but some cars
+  // not cleaned) are written only by the cleanup-sessions cron; the other
   // three are the admin's manual mark-missed choices.
-  missedReason?: 'holiday' | 'worker_unavailable' | 'session_expired' | 'other';
+  missedReason?: 'holiday' | 'worker_unavailable' | 'session_expired' | 'cars_left' | 'other';
+  // Set by cleanup-sessions. A 'missed' session carrying this still has its
+  // uncleaned cars pending, and a worker can still complete them.
+  autoClosedBySystem?: boolean;
   missedNotes?: string;
 
   // Real-time car tracking

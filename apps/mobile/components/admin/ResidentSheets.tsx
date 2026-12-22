@@ -24,7 +24,7 @@ export interface ResidentRecord {
   preferredCleaningTime?: number; preferredCleaningDays?: number[]; permanentTime?: number;
   skipDates?: unknown[]; rescheduledSlots?: { date: unknown; fromTime: number; toTime: number }[];
   status?: string; paymentStatus?: string; paymentMethod?: string; paymentNotes?: string;
-  monthlyFee?: number; tier?: string;
+  monthlyFee?: number; pendingAmount?: number; tier?: string;
   deepCleanAvailable?: boolean; deepCleanEnabled?: boolean; deepCleanFee?: number;
   deepCleanFrequency?: 'weekly' | 'daily' | 'one-time'; deepCleanDay?: number; deepCleanOneTimeScheduledDate?: unknown;
 }

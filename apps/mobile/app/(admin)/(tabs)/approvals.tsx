@@ -74,7 +74,7 @@ export default function ApprovalsScreen() {
     try {
       const res = await postOrQueue<{ warnings?: string[] }>('/api/admin/approve-signup', {
         approvalId: a.id, paymentMethod: method, paymentNotes: notes,
-      });
+      }, { label: `${a.customerName || 'Resident'} · approval` });
       if (res.queued) refreshPending();
       setApprovingId(null);
       // Optimistic — the pending signup is approved (or queued) either way.

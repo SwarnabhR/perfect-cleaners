@@ -2,7 +2,7 @@ import { toErrMsg } from '@/lib/api-error';
 import { NextRequest, NextResponse } from 'next/server';
 import { FieldValue } from 'firebase-admin/firestore';
 import { adminFirestore } from '@/lib/firebase/admin';
-import { buildSessionCars, type SocietyCarSourceCustomer } from '@pc/firebase/src/societyCars';
+import { buildSessionCars, istDateParts, type SocietyCarSourceCustomer } from '@pc/firebase/src/societyCars';
 import { computeSessionStartAt, resolveTowerStartMinutes } from '@pc/firebase/src/sessionTime';
 import { runMonitoredCron } from '@/lib/cron-monitor';
 
@@ -274,9 +274,15 @@ function deepCleanDatesForCustomer(
       ? (raw as { toDate: () => Date }).toDate()
       : new Date(raw as Date | string | number);
     if (Number.isNaN(date.getTime())) return [];
-    const localMidnight = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+    // The picked date is an India date (stored as IST midnight).
+    const picked = istDateParts(date);
+    const localMidnight = new Date(picked.year, picked.month, picked.day);
     const startMidnight = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate());
-    return localMidnight >= startMidnight ? [localMidnight] : [];
+    const endMidnight = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate() + days);
+    // Bounded to the window: without an end, a date weeks away created that
+    // day's session with only this one car (so the tower's regular wash was
+    // never added to it) and put the deep clean on every earlier session too.
+    return localMidnight >= startMidnight && localMidnight < endMidnight ? [localMidnight] : [];
   }
   if (frequency === 'daily') {
     const everyDay = Array.from({ length: days }, (_, i) => { const d = new Date(startDate); d.setDate(d.getDate() + i); return new Date(d.getFullYear(), d.getMonth(), d.getDate()); });

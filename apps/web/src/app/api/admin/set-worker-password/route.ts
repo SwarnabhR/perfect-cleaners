@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { adminAuth, adminFirestore } from '@/lib/firebase/admin';
-import { requireAdmin } from '@/lib/admin-server-auth';
+import { isAdminOrCustomerAccount, requireAdmin } from '@/lib/admin-server-auth';
 import { writeAdminAudit } from '@/lib/admin-audit';
 import { MIN_PASSWORD_LENGTH, staffEmailFor } from '@/lib/staff-email';
 import { toErrMsg } from '@/lib/api-error';
@@ -25,6 +25,10 @@ export async function POST(req: NextRequest) {
     const worker = await adminFirestore().collection('workers').doc(uid).get();
     if (!worker.exists) {
       return NextResponse.json({ error: 'Worker not found.' }, { status: 404 });
+    }
+    // One person can be a worker and also an admin or a resident.
+    if (admin.role !== 'owner' && admin.uid !== uid && await isAdminOrCustomerAccount(uid)) {
+      return NextResponse.json({ error: 'This worker also has an admin or customer account, so only the owner can set their password.' }, { status: 403 });
     }
 
     const user = await adminAuth().getUser(uid);

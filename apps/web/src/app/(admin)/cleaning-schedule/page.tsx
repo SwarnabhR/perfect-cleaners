@@ -107,7 +107,8 @@ function startLog(session: LiveSession, slotLabel: string | null): { label: stri
     return { label: slotLabel ? `Starts automatically · ~${slotLabel}` : 'Starts automatically', color: 'var(--pc-fg-3)' };
   }
   if (session.status === 'missed') {
-    const reason = MISSED_REASONS.find(r => r.value === session.missedReason)?.label ?? 'Not started';
+    const reason = MISSED_REASONS.find(r => r.value === session.missedReason)?.label
+      ?? (session.missedReason === 'cars_left' ? 'Some cars not cleaned' : 'Not started');
     return { label: `Missed · ${reason}`, color: 'var(--pc-danger)' };
   }
   if (!session.startedAt) {

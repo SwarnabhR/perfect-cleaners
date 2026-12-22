@@ -5,6 +5,7 @@ import { adminFirestore, adminAuth } from '@/lib/firebase/admin';
 import { sendAndStoreSMS } from '@/lib/notify-sms';
 import { startOfIstDay } from '@pc/firebase/src/sessionTime';
 import { requireAdmin } from '@/lib/admin-server-auth';
+import { readOpId } from '@/lib/op-id';
 
 /**
  * Is this session scheduled for a calendar day that hasn't arrived yet?
@@ -121,39 +122,40 @@ export async function POST(
     // Workers assigned to the session and authenticated admins may mutate it.
     const bearer = (req.headers.get('authorization') ?? '').replace(/^Bearer\s+/, '');
     if (!bearer) return NextResponse.json({ error: 'Unauthorized.' }, { status: 401 });
-    const decoded  = await adminAuth().verifyIdToken(bearer);
+    // 401, not 500, so the app keeps a queued tap until the person signs in again.
+    const decoded  = await adminAuth().verifyIdToken(bearer).catch(() => null);
+    if (!decoded) return NextResponse.json({ error: 'Please sign in again.' }, { status: 401 });
     const workerId = decoded.uid;
 
-    const db = adminFirestore();
-    const workerSnap = await db.collection('workers').doc(workerId).get();
-    let isAdmin = false;
-    if (!workerSnap.exists) {
-      try {
-        await requireAdmin(bearer, ['operations']);
-        isAdmin = true;
-      } catch {
-        isAdmin = false;
-      }
-    }
-    if (!workerSnap.exists && !isAdmin) {
-      return NextResponse.json({ error: 'Forbidden.' }, { status: 403 });
-    }
-    const workerName = (workerSnap.data()?.name as string | undefined) ?? (isAdmin ? 'Admin' : 'Worker');
-
+    const db  = adminFirestore();
     const ref = db.collection('cleaningSessions').doc(id);
+    const [workerSnap, sessionSnap] = await Promise.all([
+      db.collection('workers').doc(workerId).get(),
+      ref.get(),
+    ]);
 
     // A worker may only mutate sessions they were actually assigned to.
-    // Same legacy-field fallback as the GET handler above.
-    const sessionSnap = await ref.get();
+    // Everyone else needs to be an admin — including someone who holds both
+    // roles and is not on this session's crew.
+    const sessionWorkerIds = (sessionSnap.data()?.workerIds as string[] | undefined) ?? [];
+    const isAssignedWorker = workerSnap.exists && sessionWorkerIds.includes(workerId);
+    if (!isAssignedWorker) {
+      try {
+        await requireAdmin(bearer, ['operations']);
+      } catch (err) {
+        // Only a real refusal is a 403: the app drops a queued tap on 403, so a
+        // failed lookup has to surface as a retryable server error instead.
+        if (!(err instanceof Error) || !['FORBIDDEN', 'UNAUTHORIZED'].includes(err.message)) throw err;
+        return NextResponse.json({ error: 'You are not assigned to this session.' }, { status: 403 });
+      }
+    }
     if (!sessionSnap.exists) {
       return NextResponse.json({ error: 'Session not found.' }, { status: 404 });
     }
-    const sessionData      = sessionSnap.data();
-    const sessionWorkerIds = (sessionData?.workerIds as string[] | undefined) ?? [];
-    const isAssignedWorker = sessionWorkerIds.includes(workerId);
-    if (!isAssignedWorker && !isAdmin) {
-      return NextResponse.json({ error: 'Forbidden.' }, { status: 403 });
-    }
+    const workerName = (workerSnap.data()?.name as string | undefined) ?? (isAssignedWorker ? 'Worker' : 'Admin');
+
+    // Identifies one tap across resends from the app's offline queue.
+    const opId = readOpId(req);
 
     const body   = await req.json();
     const action = body.action;
@@ -195,11 +197,16 @@ export async function POST(
 
       let response: Record<string, unknown> | null = null;
       let notifyCar: { phone: string; name: string; plate: string; societyName: string; tower: string } | null = null;
+      const logRef = opId ? db.collection('cleaningLogs').doc(opId) : db.collection('cleaningLogs').doc();
 
       await db.runTransaction(async (t) => {
         const snap = await t.get(ref);
         if (!snap.exists) throw new Error('NOT_FOUND');
         const data = snap.data()!;
+        // This exact tap already landed and only its reply was lost. Without
+        // this, a resend for a flat with no plate on file would go on to mark
+        // the flat's second vehicle.
+        if (opId && (await t.get(logRef)).exists) throw new Error('SERVICE_ALREADY_DONE');
 
         const cars = (data.cars as Record<string, unknown>[] | undefined) ?? [];
         // A flat can own more than one vehicle (a car and a two-wheeler),
@@ -322,7 +329,6 @@ export async function POST(
         // notification, the customer's cleaning history, and star ratings —
         // nothing else in this flow produces one, so it has to happen here.
         const car = updatedCars[idx];
-        const logRef = db.collection('cleaningLogs').doc();
         t.set(logRef, {
           // sessionId + this doc's own id are what let a mis-tap be undone
           // (action: 'undo_car' below) — without sessionId there'd be no way
@@ -716,7 +722,8 @@ export async function POST(
       return NextResponse.json({ error: 'Session is not in progress.' }, { status: 400 });
     }
     if (err instanceof Error && err.message === 'LOG_NOT_FOUND') {
-      return NextResponse.json({ error: 'Clean record not found.' }, { status: 404 });
+      // The log only goes away by being undone, so a resent undo has succeeded.
+      return NextResponse.json({ error: 'This clean was already undone.', code: 'ALREADY_UNDONE' }, { status: 409 });
     }
     if (err instanceof Error && err.message === 'FORBIDDEN_LOG') {
       return NextResponse.json({ error: 'You can only undo your own cleans.' }, { status: 403 });

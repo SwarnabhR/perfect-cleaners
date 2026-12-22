@@ -1,7 +1,7 @@
 import 'server-only';
 import { FieldValue } from 'firebase-admin/firestore';
 import { adminFirestore } from './firebase/admin';
-import { buildSessionCarsForCustomer, type SocietyCarSourceCustomer } from '@pc/firebase/src/societyCars';
+import { buildSessionCarsForCustomer, istDateParts, isSameIstDay, type SocietyCarSourceCustomer } from '@pc/firebase/src/societyCars';
 import { startOfIstDay } from '@pc/firebase/src/sessionTime';
 
 function tsToDate(v: unknown): Date {
@@ -9,10 +9,6 @@ function tsToDate(v: unknown): Date {
   return val && typeof (val as { toDate?: () => Date }).toDate === 'function'
     ? (val as { toDate: () => Date }).toDate()
     : new Date(val as string | number | Date);
-}
-
-function isSameCalendarDay(a: Date, b: Date): boolean {
-  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 }
 
 function countCars(cars: Record<string, unknown>[]) {
@@ -102,19 +98,20 @@ export async function resyncUpcomingSessions(
         const record = recordSnap.data() as SocietyCarSourceCustomer;
         const towerDays = configuredDays?.length ? configuredDays
           : record.preferredCleaningDays?.length ? record.preferredCleaningDays : [1, 3, 5];
-        const isTowerWashDay = towerDays.includes(scheduledDate.getDay());
-        const customerAllowsWashDay = !record.preferredCleaningDays?.length || record.preferredCleaningDays.includes(scheduledDate.getDay());
+        const weekday = istDateParts(scheduledDate).weekday;
+        const isTowerWashDay = towerDays.includes(weekday);
+        const customerAllowsWashDay = !record.preferredCleaningDays?.length || record.preferredCleaningDays.includes(weekday);
         // A customer can have more than one vehicle (car + two-wheeler) —
         // each gets its own session entry, matched by plate since customerId
         // alone no longer uniquely identifies a row.
         const frequency = (record as SocietyCarSourceCustomer & { deepCleanFrequency?: string }).deepCleanFrequency ?? 'weekly';
         const oneTimeDate = (record as SocietyCarSourceCustomer & { deepCleanOneTimeScheduledDate?: unknown }).deepCleanOneTimeScheduledDate;
-        const oneTimeMatches = oneTimeDate ? isSameCalendarDay(tsToDate(oneTimeDate), scheduledDate) : false;
+        const oneTimeMatches = oneTimeDate ? isSameIstDay(tsToDate(oneTimeDate), scheduledDate) : false;
         const dateMatchesDeepPlan = record.deepCleanEnabled === true && (frequency === 'one-time'
           ? oneTimeMatches
           : frequency === 'daily'
-            ? towerDays.includes(scheduledDate.getDay())
-            : typeof record.deepCleanDay !== 'number' || record.deepCleanDay === scheduledDate.getDay());
+            ? towerDays.includes(weekday)
+            : typeof record.deepCleanDay !== 'number' || record.deepCleanDay === weekday);
         const legacyDeepOnly = data.sessionType === 'deep-clean' && !cars.some(car => car.services);
         const freshWashCars: Array<Record<string, unknown> & { customerId: string; carPlate: string; services?: Record<string, { status: string }> }> = legacyDeepOnly || !isTowerWashDay || !customerAllowsWashDay ? [] : buildSessionCarsForCustomer(record, scheduledDate)
           .map(car => ({ ...car, services: { wash: { status: car.status === 'skipped' ? 'skipped' as const : 'pending' as const } } }));

@@ -155,7 +155,7 @@ export default function PeopleScreen() {
       ...(tierPricing ? { tier: form.tier } : {}),
     };
     try {
-      const res = await postOrQueue('/api/admin/update-society-record', { recordId: r.id, changes });
+      const res = await postOrQueue('/api/admin/update-society-record', { recordId: r.id, changes }, { label: `${changes.customerName} · details` });
       if (res.queued) refreshPending();
       // Optimistic — reflect the edit now, online or offline.
       setResidents(prev => prev.map(x => x.id === r.id ? {
@@ -190,7 +190,7 @@ export default function PeopleScreen() {
           text: next === 'paused' ? 'Pause' : 'Reactivate',
           onPress: async () => {
             try {
-              const res = await postOrQueue('/api/admin/update-society-record', { recordId: r.id, changes: { status: next } });
+              const res = await postOrQueue('/api/admin/update-society-record', { recordId: r.id, changes: { status: next } }, { label: `${r.customerName ?? 'Resident'} · ${next === 'paused' ? 'pause' : 'reactivate'}` });
               if (res.queued) refreshPending();
               setResidents(prev => prev
                 .map(x => (x.id === r.id ? { ...x, status: next } : x))
@@ -205,22 +205,28 @@ export default function PeopleScreen() {
     );
   }
 
-  // Same write as the web enrolments page's "Mark as paid". Not awaited:
-  // offline, Firestore queues it on the phone and only settles the promise once
-  // the server has it.
+  // The same payment the Billing tab records: it is logged, counted as income
+  // and closes the resident's open bills.
   function markPaid(r: Resident) {
-    showDialog('Mark as paid', `Mark ${r.customerName ?? 'this resident'} as paid?`, [
+    const name = r.customerName ?? 'this resident';
+    const amount = r.pendingAmount ?? r.monthlyFee ?? 0;
+    if (amount <= 0) { showDialog('Nothing due', `${name} has no amount to pay.`); return; }
+    const inr = `₹${amount.toLocaleString('en-IN')}`;
+    showDialog('Record payment', `Mark ${inr} from ${name} as paid? This cannot be undone.`, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Mark paid',
-        onPress: () => {
-          firestore().collection('customerSocietyRecords').doc(r.id)
-            .set({ paymentStatus: 'paid', updatedAt: firestore.FieldValue.serverTimestamp() }, { merge: true })
-            .catch(err => {
-              patchResident(r.id, { paymentStatus: r.paymentStatus });
-              showDialog('Could not mark paid', err instanceof Error ? err.message : 'Please try again.');
-            });
-          patchResident(r.id, { paymentStatus: 'paid' });
+        onPress: async () => {
+          try {
+            const res = await postOrQueue('/api/admin/record-payment', {
+              kind: 'society', recordId: r.id, customerId: r.customerId, customerName: r.customerName ?? '', amount,
+            }, { label: `${name} · ${inr} payment` });
+            if (res.queued) refreshPending();
+            patchResident(r.id, { paymentStatus: 'paid', pendingAmount: 0 });
+            if (res.queued) showDialog('Saved offline', 'This payment will sync when you are back online.');
+          } catch (err) {
+            showDialog('Could not record payment', err instanceof Error ? err.message : 'Please try again.');
+          }
         },
       },
     ]);

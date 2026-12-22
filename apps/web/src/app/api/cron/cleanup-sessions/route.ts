@@ -3,11 +3,26 @@ import { NextRequest, NextResponse } from 'next/server';
 import { FieldValue } from 'firebase-admin/firestore';
 import { adminFirestore } from '@/lib/firebase/admin';
 import { runMonitoredCron } from '@/lib/cron-monitor';
+import { startOfIstDay } from '@pc/firebase/src/sessionTime';
+
+export const maxDuration = 60;
+
+type Task = { status?: string };
+
+/** The statuses of every task on a car; cars from before per-service tracking have just one. */
+function taskStatuses(car: Record<string, unknown>): string[] {
+  const services = car.services as Record<string, Task> | undefined;
+  return (services ? Object.values(services).map(t => t.status) : [car.status]).map(s => String(s ?? 'pending'));
+}
 
 // Runs nightly at 00:30 IST (19:00 UTC) via cron-jobs.org.
-// Auto-completes any CleaningSession that is still 'inprogress' from a
-// previous calendar day — prevents the admin dashboard from filling with
-// stale open sessions when workers forget to tap "complete".
+// Settles every session from an earlier day that is still open: 'done' when
+// nothing was left to clean, otherwise 'missed'.
+//
+// Uncleaned cars stay pending and stay in totalCars. They used to be flipped to
+// 'skipped' and dropped from the total, so 40 of 50 read as "40 / 40 done", the
+// cars vanished from the worker's list, and a clean tapped offline that synced
+// the next morning was refused.
 export async function GET(req: NextRequest) {
   return runMonitoredCron(req, 'cleanup-sessions', async () => {
   const auth = req.headers.get('authorization');
@@ -17,16 +32,10 @@ export async function GET(req: NextRequest) {
 
   try {
     const db = adminFirestore();
+    const today = startOfIstDay(new Date());
 
-    // Start of today in IST (UTC+5:30)
-    const now = new Date();
-    const istOffset = 5.5 * 60 * 60 * 1000;
-    const todayIST  = new Date(now.getTime() + istOffset);
-    todayIST.setUTCHours(0, 0, 0, 0);
-    const todayISTStart = new Date(todayIST.getTime() - istOffset); // back to UTC
-
-    // Fetch only inprogress sessions — no compound index needed.
-    // Date filtering is done in memory (collection stays small).
+    // No compound index needed: the date is filtered in memory, and settled
+    // sessions drop out of this query, so it stays small.
     const snap = await db
       .collection('cleaningSessions')
       .where('status', 'in', ['scheduled', 'inprogress'])
@@ -34,64 +43,58 @@ export async function GET(req: NextRequest) {
 
     const stale = snap.docs.filter(d => {
       const scheduled = d.data().scheduledDate?.toDate?.() as Date | undefined;
-      return scheduled && scheduled < todayISTStart;
+      return scheduled && scheduled < today;
     });
 
-    if (stale.length === 0) {
-      return NextResponse.json({ ok: true, closed: 0 });
+    let closed = 0;
+    let missed = 0;
+    let errors = 0;
+
+    for (const d of stale) {
+      try {
+        // A transaction per session, so a clean landing right now isn't overwritten.
+        await db.runTransaction(async t => {
+          const fresh = (await t.get(d.ref)).data();
+          if (!fresh || (fresh.status !== 'scheduled' && fresh.status !== 'inprogress')) return;
+
+          const cars = (fresh.cars as Record<string, unknown>[] | undefined) ?? [];
+          let done = 0;
+          let left = 0;
+          let skipped = 0;
+          for (const car of cars) {
+            for (const status of taskStatuses(car)) {
+              if (status === 'done') done++;
+              else if (status === 'skipped') skipped++;
+              else if (!car.unavailable) left++; // "car not here" was never cleanable
+            }
+          }
+
+          t.update(d.ref, {
+            totalCars:     done + left,
+            completedCars: done,
+            skippedCars:   skipped,
+            ...(left > 0
+              ? {
+                status:       'missed',
+                missedAt:     FieldValue.serverTimestamp(),
+                missedReason: fresh.status === 'scheduled' ? 'session_expired' : 'cars_left',
+              }
+              : { status: 'done', completedAt: FieldValue.serverTimestamp() }),
+            // updatedAt is left alone: the worker app reads it as "someone
+            // touched this today" and would relist the day's absent cars.
+            autoClosedBySystem: true,
+          });
+          closed++;
+          if (left > 0) missed++;
+        });
+      } catch (err: unknown) {
+        console.error(`[cleanup-sessions] ${d.id}:`, err instanceof Error ? err.message : err);
+        errors++;
+      }
     }
 
-    const CHUNK = 499;
-    for (let i = 0; i < stale.length; i += CHUNK) {
-      const batch = db.batch();
-      stale.slice(i, i + CHUNK).forEach(d => {
-        // Any car still pending/in_progress must be flipped to 'skipped'
-        // here, same as the manual "complete" action does — otherwise it
-        // stays 'pending' forever inside a session that's now 'done', which
-        // makes it invisible everywhere (resolveWorkerTodoCars and the Live
-        // Cleaning board both skip 'done' sessions entirely) without ever
-        // having actually been cleaned or explicitly marked unavailable.
-        const data = d.data();
-        const cars = (data.cars as Record<string, unknown>[] | undefined) ?? [];
-        const updatedCars = cars.map(car => {
-          const services = car.services as Record<string, { status?: string }> | undefined;
-          if (!services) return car.status === 'done' || car.status === 'skipped' ? car : { ...car, status: 'skipped' };
-          const closedServices = Object.fromEntries(Object.entries(services).map(([key, task]) => [
-            key,
-            task.status === 'pending' || task.status === 'in_progress' ? { ...task, status: 'skipped' } : task,
-          ]));
-          const everyDone = Object.values(closedServices).every(task => task.status === 'done' || task.status === 'skipped');
-          return { ...car, services: closedServices, ...(everyDone ? { status: 'done' } : {}) };
-        });
-        const skippedCars = updatedCars.reduce((sum, car) => {
-          const services = car.services as Record<string, { status?: string }> | undefined;
-          return sum + (services ? Object.values(services).filter(task => task.status === 'skipped').length : car.status === 'skipped' ? 1 : 0);
-        }, 0);
-        const totalCars = updatedCars.reduce((sum, car) => {
-          const services = car.services as Record<string, { status?: string }> | undefined;
-          return sum + (services ? Object.values(services).filter(task => task.status !== 'skipped').length : car.status === 'skipped' ? 0 : 1);
-        }, 0);
-        const completedCars = updatedCars.reduce((sum, car) => {
-          const services = car.services as Record<string, { status?: string }> | undefined;
-          return sum + (services ? Object.values(services).filter(task => task.status === 'done').length : car.status === 'done' ? 1 : 0);
-        }, 0);
-
-        const wasScheduled = data.status === 'scheduled';
-        batch.update(d.ref, {
-          status:             wasScheduled ? 'missed' : 'done',
-          cars:               updatedCars,
-          skippedCars,
-          totalCars,
-          completedCars,
-          ...(wasScheduled ? { missedAt: FieldValue.serverTimestamp(), missedReason: 'session_expired' } : { completedAt: FieldValue.serverTimestamp() }),
-          autoClosedBySystem: true,
-        });
-      });
-      await batch.commit();
-    }
-
-    console.log(`[cleanup-sessions] auto-closed ${stale.length} stale sessions`);
-    return NextResponse.json({ ok: true, closed: stale.length });
+    console.log(`[cleanup-sessions] settled ${closed} sessions, ${missed} with cars left, ${errors} errors`);
+    return NextResponse.json({ ok: errors === 0, closed, missed, errors }, { status: errors > 0 ? 500 : 200 });
   } catch (err: unknown) {
     console.error('[cleanup-sessions]', err);
     return NextResponse.json({ error: toErrMsg(err) }, { status: 500 });

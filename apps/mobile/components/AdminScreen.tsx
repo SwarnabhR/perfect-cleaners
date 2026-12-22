@@ -2,7 +2,8 @@ import type { ReactNode } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import { useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { signOutEverywhere } from '../lib/authFlow';
+import { signOutEverywhere, signOutMessage } from '../lib/authFlow';
+import { useConnectivity } from '../lib/connectivity';
 import { LogOut } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { typography, spacing } from '@pc/tokens';
@@ -26,6 +27,7 @@ export default function AdminScreen({ eyebrow, title, children, back, right }: P
   const c = useThemeColors();
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const { pending } = useConnectivity();
 
   // A bare icon in the corner is easy to hit by accident; confirm first, as the
   // worker profile's sign-out already does.
@@ -35,7 +37,7 @@ export default function AdminScreen({ eyebrow, title, children, back, right }: P
       await AsyncStorage.multiRemove(['@pc/role', '@pc/onboarding']);
       router.replace('/(auth)/login');
     };
-    showDialog('Sign out', 'Sign out of the admin app on this phone?', [
+    showDialog('Sign out', signOutMessage('Sign out of the admin app on this phone?', pending), [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Sign out', style: 'destructive', onPress: () => { void leave(); } },
     ]);

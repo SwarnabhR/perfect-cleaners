@@ -194,8 +194,18 @@ export function isCarActionableNow(dueBucket: CarDueBucket): boolean {
 
 type TodoSession = Pick<
   CleaningSession,
-  'societyId' | 'societyName' | 'tower' | 'scheduledDate' | 'status' | 'cars'
+  'societyId' | 'societyName' | 'tower' | 'scheduledDate' | 'status' | 'cars' | 'autoClosedBySystem'
 > & { id: string; sessionType?: 'wash' | 'deep-clean' };
+
+/**
+ * Whether a session can still hold work for its crew. A day that simply ran
+ * out ('missed' by the nightly cleanup) keeps its uncleaned cars completable;
+ * one an admin marked missed (holiday, no worker) is closed for good.
+ */
+export function sessionHasOpenWork(s: { status?: string; autoClosedBySystem?: boolean }): boolean {
+  return s.status === 'scheduled' || s.status === 'inprogress'
+    || (s.status === 'missed' && s.autoClosedBySystem === true);
+}
 
 /**
  * Flattens a worker's assigned sessions into per-car to-do rows spanning
@@ -217,7 +227,7 @@ export function resolveWorkerTodoCars(
 ): WorkerTodoCar[] {
   const rows: WorkerTodoCar[] = [];
   for (const s of sessions) {
-    if (s.status === 'done' || s.status === 'missed') continue;
+    if (!sessionHasOpenWork(s)) continue;
     const d = toJsDate(s.scheduledDate);
     if (!d) continue;
     const dueBucket = getSessionDayBucket(d, now);
