@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { collection, collectionGroup, onSnapshot, orderBy, query, updateDoc, doc, limit, where } from 'firebase/firestore';
+import { collection, collectionGroup, getDoc, onSnapshot, orderBy, query, updateDoc, doc, limit, where } from 'firebase/firestore';
 import { db } from '@pc/firebase';
 import Card from '@/components/ui/Card';
 import Eyebrow from '@/components/ui/Eyebrow';
@@ -59,6 +59,8 @@ export default function OperationsPage() {
   const [notifItems, setNotifItems]       = useState<Item[]>([]);
   const [paymentItems, setPaymentItems]   = useState<Item[]>([]);
   const [supportItems, setSupportItems]   = useState<Item[]>([]);
+  const [enquiryItems, setEnquiryItems]   = useState<Item[]>([]);
+  const [waitlistItems, setWaitlistItems] = useState<Item[]>([]);
   const [resolved, setResolved]           = useState<Set<string>>(new Set());
 
   // ── Sessions: missed, and upcoming ones with nobody assigned ──────────────
@@ -193,25 +195,68 @@ export default function OperationsPage() {
   ), []);
 
   // ── Customer support threads ──────────────────────────────────────────────
+  // A message only holds its text; who sent it is the parent document's id.
+  useEffect(() => {
+    let latest = 0;
+    const unsub = onSnapshot(
+      query(collectionGroup(db, 'messages'), orderBy('createdAt', 'desc'), limit(100)),
+      async snap => {
+        const run = ++latest;
+        const open = snap.docs.filter(d => d.ref.path.startsWith('support/') && d.data().status !== 'resolved' && d.data().from === 'customer');
+        const uids = [...new Set(open.map(d => d.ref.path.split('/')[1]))];
+        const people = new Map(await Promise.all(uids.map(async uid => {
+          const c = await getDoc(doc(db, 'customers', uid)).catch(() => null);
+          return [uid, { name: String(c?.data()?.name ?? ''), phone: String(c?.data()?.phone ?? '') }] as const;
+        })));
+        if (run !== latest) return; // a newer snapshot has already been handled
+        setSupportItems(open.map(d => {
+          const from = people.get(d.ref.path.split('/')[1]);
+          return {
+            id: d.id, kind: 'Customer support', severity: 'medium' as Severity,
+            title: from?.name || 'Customer message',
+            detail: [from?.phone, String(d.data().text ?? '')].filter(Boolean).join(' · '),
+            ref: d.ref.path,
+          };
+        }));
+      },
+      err => console.warn('[Operations] support:', err.message),
+    );
+    return () => { latest = -1; unsub(); };
+  }, []);
+
+  // ── Website contact form ──────────────────────────────────────────────────
   useEffect(() => onSnapshot(
-    query(collectionGroup(db, 'messages'), orderBy('createdAt', 'desc'), limit(100)),
-    snap => setSupportItems(snap.docs
-      .filter(d => d.ref.path.startsWith('support/') && d.data().status !== 'resolved' && d.data().from === 'customer')
-      .map(d => ({
-        id: d.id, kind: 'Customer support', severity: 'low' as Severity,
-        title: 'Customer message',
-        detail: String(d.data().text ?? ''),
-        ref: d.ref.path,
-      }))),
-    err => console.warn('[Operations] support:', err.message),
+    query(collection(db, 'contactInquiries'), orderBy('createdAt', 'desc'), limit(100)),
+    snap => setEnquiryItems(snap.docs.filter(d => d.data().status !== 'resolved').map(d => {
+      const e = d.data();
+      return {
+        id: d.id, kind: 'Website enquiry', severity: 'medium' as Severity,
+        title: String(e.name ?? 'Enquiry'),
+        detail: [e.phone, e.email, e.service, e.message].filter(Boolean).map(String).join(' · '),
+        ref: `contactInquiries/${d.id}`,
+      };
+    })),
+    err => console.warn('[Operations] enquiries:', err.message),
+  ), []);
+
+  // ── App waitlist sign-ups ─────────────────────────────────────────────────
+  useEffect(() => onSnapshot(
+    query(collection(db, 'appWaitlist'), orderBy('createdAt', 'desc'), limit(100)),
+    snap => setWaitlistItems(snap.docs.filter(d => d.data().status !== 'resolved').map(d => ({
+      id: d.id, kind: 'App waitlist', severity: 'low' as Severity,
+      title: String(d.data().phone ?? 'Waitlist'),
+      detail: `Wants to know when the app is ready (${String(d.data().platform ?? 'any phone')}).`,
+      ref: `appWaitlist/${d.id}`,
+    }))),
+    err => console.warn('[Operations] waitlist:', err.message),
   ), []);
 
   const items = useMemo(() => {
-    const all = [...cronItems, ...sessionItems, ...issueItems, ...notifItems, ...paymentItems, ...supportItems];
+    const all = [...cronItems, ...sessionItems, ...issueItems, ...notifItems, ...paymentItems, ...supportItems, ...enquiryItems, ...waitlistItems];
     return all
       .filter(i => !resolved.has(`${i.kind}-${i.id}`))
       .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
-  }, [cronItems, sessionItems, issueItems, notifItems, paymentItems, supportItems, resolved]);
+  }, [cronItems, sessionItems, issueItems, notifItems, paymentItems, supportItems, enquiryItems, waitlistItems, resolved]);
 
   async function resolveItem(item: Item) {
     if (!item.ref) return;

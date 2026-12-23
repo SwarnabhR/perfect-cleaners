@@ -132,6 +132,11 @@ export async function POST(req: NextRequest) {
       if (changes.tier) update.tier = tier;
     }
 
+    // A deleted society has no counters left to move. Updating a missing doc
+    // fails the whole batch, which would block pausing its residents.
+    const societyRef = db.collection('societies').doc(before.societyId);
+    const societyExists = (await societyRef.get()).exists;
+
     const batch = db.batch();
     if (changes.status !== undefined && changes.status !== before.status) {
       if (before.status !== 'active' && before.status !== 'paused') {
@@ -144,7 +149,7 @@ export async function POST(req: NextRequest) {
       // One record is one resident, however many vehicles it has — the same
       // +1 approve-signup applies. (This used to move activeResidents by the
       // vehicle count, so a car + two-wheeler flat skewed it by 2 per toggle.)
-      batch.update(db.collection('societies').doc(before.societyId), {
+      if (societyExists) batch.update(societyRef, {
         activeResidents: FieldValue.increment(sign),
         vehicleCount: FieldValue.increment(sign * carCount),
       });
@@ -152,8 +157,8 @@ export async function POST(req: NextRequest) {
 
     // A changed vehicle count moves the society's vehicle tally (and the
     // resident tally when the record is active and merely swapped cars).
-    if (carsUpdate && carsUpdate.length !== oldCars.length) {
-      batch.update(db.collection('societies').doc(before.societyId), {
+    if (societyExists && carsUpdate && carsUpdate.length !== oldCars.length) {
+      batch.update(societyRef, {
         vehicleCount: FieldValue.increment(carsUpdate.length - oldCars.length),
       });
     }
@@ -197,8 +202,10 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Added/removed vehicles: reconcile the customer's rows on future sessions.
-    if (carsUpdate) {
+    // Added/removed vehicles, or a resident coming back from a pause: reconcile
+    // their rows on future sessions. Lists created while they were paused do not
+    // have their cars at all.
+    if (carsUpdate || update.status === 'active') {
       try {
         await resyncUpcomingSessions(recordId, before.societyId, before.tower);
       } catch (err) {

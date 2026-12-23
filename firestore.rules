@@ -49,6 +49,13 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
+    // A current worker. Removing one deletes this doc, which ends their access
+    // to residents' details at once, even while their sign-in token is valid.
+    function isWorker() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/workers/$(request.auth.uid));
+    }
+
     // Matches bookings created by authenticated users (uid) or the legacy
     // guest path (phone:<digits>) written by the web form before full auth.
     function isBookingCustomer() {
@@ -157,7 +164,8 @@ service cloud.firestore {
         || (isOwner(workerId)
             && request.resource.data.diff(resource.data)
                   .affectedKeys()
-                  .hasOnly(['isOnline', 'fcmToken', 'name', 'phone', 'email', 'updatedAt']));
+                  // Not phone: it is their login, changed through /api/admin/worker.
+                  .hasOnly(['isOnline', 'fcmToken', 'name', 'email', 'updatedAt']));
 
       match /notifications/{notifId} {
         allow read:   if isOwner(workerId) || canOperate();
@@ -272,7 +280,8 @@ service cloud.firestore {
     // customerId/updatedAt fields change, so nobody can claim someone else's
     // enrollment or smuggle other field changes in through this path.
     match /customerSocietyRecords/{recordId} {
-      allow read:   if canOperate()
+      // Billing admins read these for the dues list.
+      allow read:   if canOperate() || canBill()
         || (isSignedIn() && resource.data.customerId == request.auth.uid)
         || (isSignedIn() && resource.data.customerPhone == request.auth.token.phone_number);
       allow create: if canOperate()
@@ -337,7 +346,7 @@ service cloud.firestore {
     // Admins have full access.  No client-side creates — admin/backend only.
     match /cleaningSessions/{sessionId} {
       allow read:   if canOperate()
-        || (isSignedIn() && ('workerIds' in resource.data) && resource.data.workerIds.hasAny([request.auth.uid]));
+        || (isWorker() && ('workerIds' in resource.data) && resource.data.workerIds.hasAny([request.auth.uid]));
       // Session arrays contain every resident's personal details. Worker
       // actions go through the transactional session API, never direct writes.
       allow update: if canOperate();
@@ -351,7 +360,7 @@ service cloud.firestore {
     match /cleaningLogs/{logId} {
       allow read:   if canViewCustomerData()
         || (isSignedIn() && resource.data.customerId == request.auth.uid)
-        || (isSignedIn() && resource.data.workerId   == request.auth.uid);
+        || (isWorker() && resource.data.workerId == request.auth.uid);
       allow create: if false; // Created by the authenticated server API only.
       allow update: if canOperate()
         || (isSignedIn()
@@ -400,7 +409,15 @@ service cloud.firestore {
           && request.resource.data.text is string
           && request.resource.data.text.size() > 0
           && request.resource.data.text.size() <= 1000);
-      allow update, delete: if false;
+      // Staff close a message from the work queue; its text never changes.
+      allow update: if canSupport()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status == 'resolved';
+      allow delete: if false;
+    }
+    // The work queue lists messages across all residents (collection group).
+    match /{path=**}/messages/{msgId} {
+      allow read: if canSupport();
     }
 
     // ── Contact inquiries ─────────────────────────────────────────────────────

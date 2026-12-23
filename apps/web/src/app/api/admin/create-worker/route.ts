@@ -62,6 +62,9 @@ export async function POST(req: NextRequest) {
     // need an email, so a phone-only account gets a placeholder staff address.
     // Someone who already has an account keeps their own password: even an
     // owner has to reset that deliberately, from "Set password".
+    // Removing a worker disables their sign-in; adding them back restores it.
+    if ((await adminAuth().getUser(uid)).disabled) await adminAuth().updateUser(uid, { disabled: false });
+
     const passwordKept = sharedAccount && typeof password === 'string';
     if (typeof password === 'string' && !sharedAccount) {
       const user = await adminAuth().getUser(uid);

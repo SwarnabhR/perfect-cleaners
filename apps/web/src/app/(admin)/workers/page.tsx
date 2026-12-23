@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import {
   collection, query, orderBy, onSnapshot,
-  doc, updateDoc, deleteDoc, getDocs, where,
+  doc, updateDoc, getDocs, where,
 } from 'firebase/firestore';
 import { getAuth } from 'firebase/auth';
 import { db } from '@pc/firebase';
@@ -462,13 +462,21 @@ export default function WorkersPage() {
     return getAuth().currentUser?.getIdToken() ?? '';
   }
 
+  async function postWorker(body: Record<string, unknown>) {
+    const res = await fetch('/api/admin/worker', {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await getIdToken()}` },
+      body:    JSON.stringify(body),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error ?? 'Could not save worker.');
+    return json;
+  }
+
   async function handleSaveWorker(name: string, phone: string, workerId?: string, password?: string) {
     if (workerId) {
-      // Edit existing — update name and phone in-place
-      await updateDoc(doc(db, 'workers', workerId), {
-        name,
-        phone: `+91${phone}`,
-      });
+      // Server-side, because the phone number is also what they sign in with.
+      await postWorker({ action: 'update', uid: workerId, name, phone });
       return;
     }
     // Add new — use Admin SDK route to find/create Firebase user + workers doc
@@ -487,9 +495,13 @@ export default function WorkersPage() {
 
   async function handleDeleteWorker(workerId: string) {
     try {
-      await deleteDoc(doc(db, 'workers', workerId));
-    } finally {
+      const { unassigned } = await postWorker({ action: 'remove', uid: workerId });
       setSelectedWorker(null);
+      if (unassigned > 0) {
+        window.alert(`Worker removed. ${unassigned} upcoming cleaning${unassigned === 1 ? ' has' : 's have'} no worker now. Assign someone from Cleaning schedule.`);
+      }
+    } catch (e: unknown) {
+      window.alert(e instanceof Error ? e.message : 'Could not remove worker.');
     }
   }
 

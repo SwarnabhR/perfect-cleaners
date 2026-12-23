@@ -123,7 +123,7 @@ interface SettingsDoc {
 const DEFAULTS: SettingsDoc = {
   notifs:       { email: true,  sms: true,  push: false },
   integrations: { razorpay: true, googleCalendar: false, whatsapp: true },
-  business:     { name: 'Perfect Cleaners', email: 'ops@perfectcleaners.in', phone: '+91 98765 43210', gst: '' },
+  business:     { name: 'Perfect Cleaners', email: '', phone: '', gst: '' },
   society:      { defaultPricePerWash: 150, defaultSchedule: 'Mon,Wed,Fri · 9:00 AM', defaultTime: 9 },
 };
 
@@ -140,25 +140,34 @@ export default function SettingsPage() {
   const [saved,        setSaved]        = useState(false);
   const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Saving writes the whole form, so it stays off until the real values are in
+  // it: otherwise the defaults would replace the business's details.
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [saveError, setSaveError] = useState('');
+
   // Load from Firestore on mount
   useEffect(() => {
     getDoc(SETTINGS_REF()).then(snap => {
+      setLoadState('ready');
       if (!snap.exists()) return;
       const d = snap.data() as Partial<SettingsDoc>;
       if (d.notifs)       setNotifs(n => ({ ...n, ...d.notifs }));
       if (d.integrations) setIntegrations(i => ({ ...i, ...d.integrations }));
       if (d.business)     setBusiness(b => ({ ...b, ...d.business }));
       if (d.society)      setSociety(s => ({ ...s, ...d.society }));
-    });
+    }).catch(() => setLoadState('error'));
   }, []);
 
   async function handleSave() {
-    setSaving(true);
+    if (loadState !== 'ready') return;
+    setSaving(true); setSaveError('');
     try {
       await setDoc(SETTINGS_REF(), { notifs, integrations, business, society }, { merge: true });
       setSaved(true);
       if (savedTimer.current) clearTimeout(savedTimer.current);
       savedTimer.current = setTimeout(() => setSaved(false), 3000);
+    } catch {
+      setSaveError('Could not save. Please try again.');
     } finally {
       setSaving(false);
     }
@@ -295,20 +304,25 @@ export default function SettingsPage() {
           <button
             type="button"
             onClick={handleSave}
-            disabled={saving}
+            disabled={saving || loadState !== 'ready'}
             style={{
               padding: '10px 28px', borderRadius: 999,
               background: saved ? 'var(--pc-sage)' : 'var(--pc-warm)',
               border: 'none',
               fontFamily: 'var(--pc-sans)', fontWeight: 600, fontSize: 14,
               color: saved ? 'var(--pc-sage-ink)' : 'var(--pc-ink)',
-              cursor: saving ? 'not-allowed' : 'pointer',
-              opacity: saving ? 0.6 : 1,
+              cursor: saving || loadState !== 'ready' ? 'not-allowed' : 'pointer',
+              opacity: saving || loadState !== 'ready' ? 0.6 : 1,
               transition: 'background 0.2s, opacity 0.15s',
             }}
           >
             {saving ? 'Saving…' : saved ? 'Saved ✓' : 'Save Changes'}
           </button>
+          {(loadState === 'error' || saveError) && (
+            <span role="alert" style={{ fontFamily: 'var(--pc-sans)', fontSize: 13, color: 'var(--pc-danger)' }}>
+              {saveError || 'Your saved settings could not be loaded, so saving is off. Refresh to try again. Only the owner can view and change them.'}
+            </span>
+          )}
           {saved && (
             <span style={{ fontFamily: 'var(--pc-sans)', fontSize: 13, color: 'var(--pc-fg-3)' }}>
               Settings updated.

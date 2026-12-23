@@ -8,7 +8,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 - `apps/mobile/app/(worker)/` — worker dashboard, tower detail with live car list, job flow
 - `apps/mobile/app/(admin)/` — NEW admin area (role-gated, tabs: Schedule, Approvals, Billing, People); admin status is the existence of `admins/{uid}`.
-- **Sign-in (OTP removed):** one screen, `/(auth)/login`, for everyone — username / phone / email + password, plus Google. Staff usernames are unique through the server-only `usernames/{name}` collection (`apps/web/src/lib/username.ts`), mirrored on `admins/{uid}` and `workers/{uid}`, and changed only via `/api/auth/username`. Staff link a Gmail to their own account from Profile / Settings (`components/SignInMethods.tsx`). Logic lives in `apps/mobile/lib/authFlow.ts`. Email signs in directly with Firebase; phone and username go through the web `/api/auth/password-login` (base URL `EXPO_PUBLIC_WEB_API_URL`), which checks the password and returns a custom token. Workers have no email: an admin sets their password (`/api/admin/set-worker-password`, or a password when creating them), which gives the account a placeholder `<uid>@staff.perfectcleaners.co.in` email. Google needs `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID`.
+- **Sign-in (OTP removed):** one screen, `/(auth)/login`, for everyone — username / phone / email + password, plus Google. Staff usernames are unique through the server-only `usernames/{name}` collection (`apps/web/src/lib/username.ts`), mirrored on `admins/{uid}` and `workers/{uid}`, and changed only via `/api/auth/username`. Staff link a Gmail to their own account from Profile / Settings (`components/SignInMethods.tsx`). Logic lives in `apps/mobile/lib/authFlow.ts`. Email signs in directly with Firebase; phone and username go through the web `/api/auth/password-login` (base URL `EXPO_PUBLIC_WEB_API_URL`), which checks the password and returns a custom token. Workers have no email: an admin sets their password (`/api/admin/set-worker-password`, or a password when creating them), which gives the account a placeholder `<uid>@staff.perfectcleaners.co.in` email. Google needs `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID`. The app has no "Create an account": residents sign up on the website.
+- **Editing or removing a worker** goes through `/api/admin/worker`, never a direct write to `workers/{uid}`: the phone is their login, and removal must also disable sign-in and clear tower rosters and upcoming sessions.
 - Role routing lives in `apps/mobile/lib/role.ts` (`resolveRole`: `admins/{uid}` → admin, `workers/{uid}` → worker, else customer).
 - `apps/web/` and `packages/firebase/src/types.ts` — maintained as needed to support the staff app.
 
@@ -82,7 +83,7 @@ app/
   index.tsx            ← redirects to /(auth)/login
   (auth)/
     _layout.tsx        ← Stack, no header
-    login.tsx          ← email/phone/username + password, create account, Google (lib/authFlow.ts)
+    login.tsx          ← email/phone/username + password, Google (lib/authFlow.ts)
   (onboarding)/        ← NEW — 3-step first-run flow (name → car → address)
     _layout.tsx
     name.tsx           ← [STEP 01/03] full name input

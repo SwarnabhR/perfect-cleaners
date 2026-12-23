@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
-import { collection, doc, onSnapshot, orderBy, query, limit, where, getDocs } from 'firebase/firestore';
+import { collection, doc, onSnapshot, orderBy, query, limit, where } from 'firebase/firestore';
 import { db } from '@pc/firebase';
 import Nav from '@/components/marketing/Nav';
 import Footer from '@/components/marketing/Footer';
@@ -62,6 +62,7 @@ export default function WalletPage() {
   const [entries,     setEntries]     = useState<TxEntry[]>([]);
   const [txLoading,   setTxLoading]   = useState(true);
   const [societyDues, setSocietyDues] = useState<{ societyName: string; amountDue: number; billingFrequency: string; paymentStatus: string; tower: string }[]>([]);
+  const [duesState,   setDuesState]   = useState<'loading' | 'ready' | 'error'>('loading');
 
   // Auth guard
   useEffect(() => {
@@ -114,25 +115,30 @@ export default function WalletPage() {
     return unsub;
   }, [user]);
 
-  // Fetch society dues
+  // Live society dues. These sit on the enrolment record (monthly billing adds
+  // to pendingAmount), separate from the per-wash outstandingBalance above.
   useEffect(() => {
     if (!user) return;
-    getDocs(query(
+    return onSnapshot(query(
       collection(db, 'customerSocietyRecords'),
       where('customerId', '==', user.uid),
-    )).then(snap => {
-      const dues = snap.docs.map(d => {
+    ), snap => {
+      const dues = snap.docs.filter(d => d.data().status !== 'pending').map(d => {
         const data = d.data() as Partial<import('@pc/firebase').CustomerSocietyRecord>;
         return {
           societyName:      data.societyName ?? '',
-          amountDue:        data.pendingAmount ?? data.monthlyFee ?? 0,
+          amountDue:        (data.paymentStatus === 'pending_payment' ? data.pendingAmount : undefined) ?? data.monthlyFee ?? 0,
           billingFrequency: data.billingFrequency ?? 'monthly',
           paymentStatus:    data.paymentStatus ?? 'not_verified',
           tower:            data.tower ?? '',
         };
       });
       setSocietyDues(dues);
-    }).catch(() => {});
+      setDuesState('ready');
+    }, err => {
+      console.warn('[Wallet] society dues:', err.message);
+      setDuesState('error');
+    });
   }, [user]);
 
   // Online self-checkout is disabled for now — see the Razorpay loader
@@ -205,10 +211,14 @@ export default function WalletPage() {
   );
   if (!user) return null;
 
-  // True only once both loaders have resolved with real data
-  const dataReady   = outstanding !== null && !txLoading;
-  const neverBilled = dataReady && outstanding === 0 && entries.length === 0;
-  const isPaid      = !neverBilled && (outstanding ?? 0) <= 0;
+  // True only once every loader has resolved with real data, so we never tell
+  // someone they are paid up before (or without) knowing their society dues.
+  const dataReady   = outstanding !== null && !txLoading && duesState === 'ready';
+  const societyOwed = societyDues.reduce((sum, d) => sum + (d.paymentStatus === 'pending_payment' ? d.amountDue : 0), 0);
+  const totalOwed   = outstanding !== null && duesState === 'ready' ? outstanding + societyOwed : null;
+  const billedBySociety = societyDues.some(d => d.paymentStatus === 'pending_payment' || d.paymentStatus === 'paid');
+  const neverBilled = dataReady && outstanding === 0 && entries.length === 0 && !billedBySociety;
+  const isPaid      = dataReady && !neverBilled && (totalOwed ?? 0) <= 0;
 
   return (
     <div style={{ minHeight: '100vh', background: 'var(--pc-ink)', display: 'flex', flexDirection: 'column' }}>
@@ -293,7 +303,7 @@ export default function WalletPage() {
                   </p>
                   <p style={{ fontFamily: 'var(--pc-sans)', fontSize: 12, color: 'var(--pc-fg-3)', margin: 0 }}>
                     {due.tower} · ₹{due.amountDue.toLocaleString('en-IN')}
-                    {due.billingFrequency === 'one-time' ? ' one-time' : due.billingFrequency === 'per-day' ? ' this cycle' : '/month'}
+                    {due.paymentStatus === 'pending_payment' ? ' to pay' : due.billingFrequency === 'one-time' ? ' one-time' : due.billingFrequency === 'per-day' ? ' this cycle' : '/month'}
                   </p>
                 </div>
                 <span style={{
@@ -342,7 +352,7 @@ export default function WalletPage() {
             lineHeight:     1.1,
             margin:        '8px 0 0',
           }}>
-            {outstanding === null ? '—' : `₹${outstanding.toLocaleString('en-IN')}`}
+            {totalOwed === null ? '—' : `₹${totalOwed.toLocaleString('en-IN')}`}
           </p>
 
           <p style={{
@@ -351,13 +361,17 @@ export default function WalletPage() {
             color:       isPaid ? 'color-mix(in srgb, var(--pc-sage-ink) 70%, transparent)' : 'var(--pc-fg-3)',
             margin:     '8px 0 24px',
           }}>
-            {isPaid
-              ? 'All paid up — nothing outstanding.'
-              : "Added after each wash. Our team will call you to collect — no need to pay through the app."}
+            {duesState === 'error'
+              ? 'We could not load your bill. Please refresh the page.'
+              : isPaid
+                ? 'All paid up — nothing outstanding.'
+                : totalOwed === null
+                  ? 'Loading your bill…'
+                  : 'Our team will call you to collect — no need to pay through the app.'}
           </p>
 
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            {!isPaid && (
+            {(totalOwed ?? 0) > 0 && (
               <span style={{
                 display:       'inline-flex',
                 alignItems:    'center',
@@ -378,7 +392,7 @@ export default function WalletPage() {
             <button
               type="button"
               onClick={() => alert(
-                'Each wash at your society adds a fixed amount to your outstanding balance. ' +
+                'Society cleaning is billed at the rate shown for your tower and added to your outstanding balance. ' +
                 'Our team calls to collect it by phone — there is no in-app payment or due date. ' +
                 'Your car will continue to be cleaned regardless.'
               )}

@@ -9,6 +9,9 @@ interface AuthCtx {
   user:        User | null;
   loading:     boolean;
   profileName: string;
+  /** +91… from the sign-in token, else the number on the customer's profile
+   *  (email and Google accounts have none in the token). '' until known. */
+  phone:       string;
   signOut:     () => Promise<void>;
 }
 
@@ -16,6 +19,7 @@ const Context = createContext<AuthCtx>({
   user:        null,
   loading:     true,
   profileName: '',
+  phone:       '',
   signOut:     async () => {},
 });
 
@@ -23,6 +27,7 @@ export function CustomerAuthProvider({ children }: { children: React.ReactNode }
   const [user,        setUser]        = useState<User | null>(null);
   const [loading,     setLoading]     = useState(true);
   const [profileName, setProfileName] = useState('');
+  const [profilePhone, setProfilePhone] = useState('');
 
   useEffect(() => {
     let unsub: (() => void) | undefined;
@@ -33,24 +38,25 @@ export function CustomerAuthProvider({ children }: { children: React.ReactNode }
         unsub = onAuthStateChanged(auth, u => {
           setUser(u);
           setLoading(false);
-          if (!u) setProfileName('');
+          if (!u) { setProfileName(''); setProfilePhone(''); }
         });
       });
 
     return () => unsub?.();
   }, []);
 
-  // Live-sync the customer's display name from Firestore
+  // Live-sync the customer's display name and phone from Firestore
   useEffect(() => {
     if (!user) return;
     const unsub = onSnapshot(doc(db, 'customers', user.uid), snap => {
       setProfileName(snap.exists() ? (snap.data().name ?? '') : '');
+      setProfilePhone(snap.exists() ? (snap.data().phone ?? '') : '');
     });
     return unsub;
   }, [user?.uid]);
 
   return (
-    <Context.Provider value={{ user, loading, profileName, signOut: () => fbSignOut(auth) }}>
+    <Context.Provider value={{ user, loading, profileName, phone: user?.phoneNumber ?? profilePhone, signOut: () => fbSignOut(auth) }}>
       {children}
     </Context.Provider>
   );

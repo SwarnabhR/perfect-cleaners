@@ -4,6 +4,7 @@ import { router } from 'expo-router';
 import {
   GoogleSignin, isErrorWithCode, isSuccessResponse, statusCodes,
 } from '@react-native-google-signin/google-signin';
+import { showDialog } from '../components/AppDialog';
 import { ApiError, fetchJson, NetworkError, WEB_API_URL } from './webApi';
 import { cacheRole, KEY_ONBOARDING, KEY_ROLE, KEY_ROLES, resolveRoles } from './role';
 
@@ -78,10 +79,6 @@ export async function signInWithPassword(identifier: string, password: string) {
   const data = (res.data ?? {}) as { token?: string; error?: string };
   if (!res.ok || !data.token) throw new ApiError(data.error ?? 'Sign-in failed. Please try again.', res.status);
   await auth().signInWithCustomToken(data.token);
-}
-
-export async function signUpWithEmail(email: string, password: string) {
-  await auth().createUserWithEmailAndPassword(email.trim(), password);
 }
 
 /** Sends a reset link for email accounts; staff on phone/username ask an admin. */
@@ -192,6 +189,20 @@ export async function signOutEverywhere() {
     // Auth listeners can fire a moment after signOut() resolves.
     setTimeout(() => { signingOut = false; }, 1000);
   }
+}
+
+/**
+ * An admin removed this worker while the app was open. Someone who is also an
+ * admin moves to that area; anyone else is signed out.
+ */
+export async function leaveWorkerArea(uid: string) {
+  const roles = await resolveRoles(uid);
+  if (roles.includes('worker') || auth().currentUser?.uid !== uid) return;
+  if (roles[0] === 'admin') { await routeAfterSignIn(uid); return; }
+  await AsyncStorage.multiRemove([KEY_ROLE, KEY_ROLES, KEY_ONBOARDING]);
+  await signOutEverywhere();
+  router.replace('/(auth)/login');
+  showDialog('Access ended', 'You are no longer on the worker team in this app. If this is a mistake, contact your manager.');
 }
 
 /** Sign-out question, warning about taps that have not reached the server yet. */

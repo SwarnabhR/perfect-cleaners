@@ -72,14 +72,14 @@ export default function ApprovalsScreen() {
     if (saving) return;
     setSaving(true);
     try {
-      const res = await postOrQueue<{ warnings?: string[] }>('/api/admin/approve-signup', {
+      const res = await postOrQueue<{ linked?: boolean; warnings?: string[] }>('/api/admin/approve-signup', {
         approvalId: a.id, paymentMethod: method, paymentNotes: notes,
       }, { label: `${a.customerName || 'Resident'} · approval` });
       if (res.queued) refreshPending();
       setApprovingId(null);
       // Optimistic — the pending signup is approved (or queued) either way.
       setApprovals(prev => prev.filter(x => x.id !== a.id));
-      if (res.data?.warnings?.length) showDialog('Approved with warnings', res.data.warnings.join('\n'));
+      if (res.data?.warnings?.length) showDialog(res.data.linked ? 'Linked to existing record' : 'Approved with warnings',res.data.warnings.join('\n'));
       else if (res.queued) showDialog('Saved offline', 'This approval will sync when you are back online.');
     } catch (err) {
       showDialog('Could not approve', err instanceof Error ? err.message : 'Please try again.');

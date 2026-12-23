@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, FlatList, ActivityIndicator, StyleSheet, Linking, RefreshControl,
 } from 'react-native';
 import { showDialog } from '../../../components/AppDialog';
-import firestore from '@react-native-firebase/firestore';
+import firestore, { type FirebaseFirestoreTypes } from '@react-native-firebase/firestore';
 import { Phone, Car, Bike, Plus, Trash2, Check } from 'lucide-react-native';
 import { typography, spacing, radii } from '@pc/tokens';
 import AdminScreen from '../../../components/AdminScreen';
@@ -70,17 +70,59 @@ export default function PeopleScreen() {
   // Residents can run to thousands of docs, so they are fetched once per status
   // (pull to refresh) rather than held open as a live listener. getCachedDocs
   // falls back to the local cache so the list still renders offline.
+  // The first page shows at once; `loadRest` fetches the others when a search
+  // needs them. `lastDoc` is null once every resident is on the phone.
+  const lastDoc = useRef<FirebaseFirestoreTypes.QueryDocumentSnapshot | null>(null);
+  const loadId = useRef(0);
+  // Set by each load that left residents behind; a new object restarts the search.
+  const [partial, setPartial] = useState<{ status: StatusFilter } | null>(null);
+  const [loadingRest, setLoadingRest] = useState(false);
+  const [restFailed, setRestFailed] = useState(false);
+
   const loadResidents = useCallback(async (st: StatusFilter) => {
+    const id = ++loadId.current;
+    setLoadingRest(false);
+    setRestFailed(false);
     try {
       const docs = await getCachedDocs(
         firestore().collection('customerSocietyRecords').where('status', '==', st).limit(LIMIT),
       );
+      if (id !== loadId.current) return; // another status was opened meanwhile
       setResidents(docs.map(d => ({ id: d.id, ...d.data() }) as Resident));
+      lastDoc.current = docs.length === LIMIT ? docs[docs.length - 1] : null;
+      setPartial(docs.length === LIMIT ? { status: st } : null);
       setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load customers.');
     }
   }, []);
+
+  const loadRest = useCallback(async (st: StatusFilter) => {
+    const id = loadId.current;
+    setLoadingRest(true);
+    setRestFailed(false);
+    try {
+      while (lastDoc.current) {
+        const { docs } = await firestore().collection('customerSocietyRecords')
+          .where('status', '==', st).startAfter(lastDoc.current).limit(LIMIT).get();
+        if (id !== loadId.current) return;
+        const page = docs.map(d => ({ id: d.id, ...d.data() }) as Resident);
+        setResidents(prev => [...prev.filter(r => !page.some(p => p.id === r.id)), ...page]);
+        lastDoc.current = docs.length === LIMIT ? docs[docs.length - 1] : null;
+      }
+      setPartial(null);
+    } catch {
+      if (id === loadId.current) setRestFailed(true);
+    } finally {
+      if (id === loadId.current) setLoadingRest(false);
+    }
+  }, []);
+
+  // A search has to look at everyone, not only the first page.
+  const searching = search.trim().length > 0;
+  useEffect(() => {
+    if (searching && partial && segment === 'customers') void loadRest(partial.status);
+  }, [searching, partial, segment, loadRest]);
 
   useEffect(() => {
     setLoading(true);
@@ -183,7 +225,7 @@ export default function PeopleScreen() {
       next === 'paused' ? 'Pause customer' : 'Reactivate customer',
       next === 'paused'
         ? `Pause ${r.customerName ?? 'this customer'}? Cleanings already scheduled are not removed.`
-        : `Reactivate ${r.customerName ?? 'this customer'}?`,
+        : `Reactivate ${r.customerName ?? 'this customer'}? Their vehicles go back on the upcoming cleaning lists.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -361,7 +403,10 @@ export default function PeopleScreen() {
       </View>
       {segment === 'customers' ? (
         <Text style={[s.mono, { color: c.fg3 }]}>
-          {shownResidents.length} SHOWN{residents.length >= LIMIT ? ` · FIRST ${LIMIT} ONLY, USE SEARCH` : ''}
+          {shownResidents.length} SHOWN
+          {loadingRest ? ' · SEARCHING ALL RESIDENTS…'
+            : restFailed ? ` · ONLY ${residents.length} SEARCHED, PULL DOWN TO RETRY`
+              : partial ? ` · FIRST ${residents.length} ONLY, SEARCH LOOKS AT ALL` : ''}
         </Text>
       ) : null}
       {error ? <Text style={[s.note, { color: c.danger }]}>{error}</Text> : null}

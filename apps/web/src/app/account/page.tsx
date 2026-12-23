@@ -173,11 +173,11 @@ function Skeleton({ h = 20, w = '100%' }: { h?: number; w?: string | number }) {
 // ─── Main page ────────────────────────────────────────────────────────────────
 
 export default function AccountPage() {
-  const { user, loading, signOut } = useCustomerAuth();
+  const { user, loading, phone, signOut } = useCustomerAuth();
   const router   = useRouter();
   const pathname = usePathname();
 
-  const [bookings,    setBookings]    = useState<BookingRow[]>([]);
+  const [bookings,   setBookings]    = useState<BookingRow[]>([]);
   const [bLoading,    setBLoading]    = useState(true);
   const [signOutBusy, setSignOutBusy] = useState(false);
   const [profileName, setProfileName] = useState('');
@@ -195,14 +195,18 @@ export default function AccountPage() {
     });
   }, [user]);
 
-  // Fetch bookings by phone number — matches bookings from both web + mobile
+  // Fetch bookings by verified phone number — matches bookings from both web +
+  // mobile. Email and Google accounts have no phone in their sign-in token, so
+  // the rules only let them read bookings made under their own account.
   useEffect(() => {
-    if (!user?.phoneNumber) return;
+    if (!user) return;
     setBLoading(true);
 
     const q = query(
       collection(db, 'bookings'),
-      where('customerPhone', '==', user.phoneNumber),
+      user.phoneNumber
+        ? where('customerPhone', '==', user.phoneNumber)
+        : where('customerId', '==', user.uid),
     );
 
     const unsub: Unsubscribe = onSnapshot(q,
@@ -232,7 +236,7 @@ export default function AccountPage() {
       },
     );
     return () => unsub();
-  }, [user?.phoneNumber]);
+  }, [user?.uid, user?.phoneNumber]);
 
   async function handleCancelBooking(bookingId: string) {
     await updateDoc(doc(db, 'bookings', bookingId), {
@@ -254,7 +258,7 @@ export default function AccountPage() {
   );
   if (!user) return null;
 
-  const displayPhone = user.phoneNumber?.replace('+91', '') ?? '';
+  const displayPhone = phone.replace('+91', '');
   const formattedPhone = displayPhone
     ? `+91 ${displayPhone.slice(0, 5)} ${displayPhone.slice(5)}`
     : '';

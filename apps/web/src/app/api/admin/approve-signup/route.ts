@@ -5,6 +5,7 @@ import { requireAdmin } from '@/lib/admin-server-auth';
 import { writeAdminAudit } from '@/lib/admin-audit';
 import { resyncUpcomingSessions } from '@/lib/resync-sessions';
 import { sendAndStoreSMS } from '@/lib/notify-sms';
+import { linkExistingEnrolment } from '@/lib/link-enrolment';
 
 // Server-side counterpart of pending-approvals' handleApprove, used by the
 // staff mobile app so the activation rules (fee lookup, record activation,
@@ -23,8 +24,10 @@ function firstOfNextMonth(): Date {
 export async function POST(req: NextRequest) {
   try {
     const admin = await requireAdmin(req.headers.get('authorization'), ['operations']);
-    const { approvalId, paymentMethod, paymentNotes } = await req.json() as {
-      approvalId?: string; paymentMethod?: string; paymentNotes?: string;
+    // linkOnly: the web approvals page activates new residents itself, and calls
+    // this first to find out whether they were already enrolled by an admin.
+    const { approvalId, paymentMethod, paymentNotes, linkOnly } = await req.json() as {
+      approvalId?: string; paymentMethod?: string; paymentNotes?: string; linkOnly?: boolean;
     };
     if (!approvalId || !paymentMethod?.trim()) {
       return NextResponse.json({ error: 'approvalId and paymentMethod are required.' }, { status: 400 });
@@ -36,6 +39,20 @@ export async function POST(req: NextRequest) {
     if (!approvalSnap.exists) return NextResponse.json({ error: 'Approval not found.' }, { status: 404 });
     const approval = approvalSnap.data()!;
     if (approval.status !== 'pending') return NextResponse.json({ error: 'This request was already handled.' }, { status: 409 });
+
+    const link = await linkExistingEnrolment(approvalId, admin.uid);
+    if (link) {
+      await writeAdminAudit({
+        adminId: admin.uid, action: 'signup.linked', entityType: 'pendingApproval', entityId: approvalId,
+        summary: `Linked ${approval.customerName} to their existing enrolment at ${approval.societyName} ${approval.tower}`,
+        after: { recordId: link.recordId },
+      });
+      return NextResponse.json({
+        ok: true, linked: true, recordId: link.recordId,
+        warnings: ['Already enrolled, so their account was linked to the existing record. Fee, dues, vehicles and status are unchanged.', ...link.warnings],
+      });
+    }
+    if (linkOnly) return NextResponse.json({ ok: true, linked: false, warnings: [] });
 
     const customerId = (approval.customerId as string | undefined) || `customer_${approvalId}`;
 

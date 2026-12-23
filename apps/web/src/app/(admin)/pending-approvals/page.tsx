@@ -80,6 +80,7 @@ export default function PendingApprovalsPage() {
   const [rejectReason, setRejectReason] = useState('');
   const [form, setForm] = useState<ApprovalForm>(BLANK_FORM);
   const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     return onSnapshot(
@@ -112,9 +113,25 @@ export default function PendingApprovalsPage() {
   async function handleApprove(approval: LiveApproval) {
     if (!form.paymentMethod.trim() || saving) return;
     setSaving(true);
+    setNotice(null);
 
     try {
-      const customerId = approval.customerId || `customer_${approval.id}`;
+      // Someone an admin already added gets that record, not a second one.
+      const linkToken = await auth.currentUser?.getIdToken();
+      const linkRes = await fetch('/api/admin/approve-signup', {
+        method:  'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${linkToken}` },
+        body:    JSON.stringify({ approvalId: approval.id, paymentMethod: form.paymentMethod, linkOnly: true }),
+      });
+      const link = await linkRes.json().catch(() => ({}));
+      if (!linkRes.ok) throw new Error(link.error ?? 'Approval failed.');
+      if (link.linked) {
+        setNotice({ ok: true, text: `${approval.customerName}: ${(link.warnings as string[]).join(' ')}` });
+        closeApprovalForm();
+        return;
+      }
+
+      const customerId =approval.customerId || `customer_${approval.id}`;
 
       // Look up fee and schedule for this society + tower from billing config
       const configSnap = await getDocs(
@@ -267,6 +284,7 @@ export default function PendingApprovalsPage() {
       closeApprovalForm();
     } catch (err: unknown) {
       console.error('[PendingApprovals] approve failed:', err instanceof Error ? err.message : err);
+      setNotice({ ok: false, text: `Could not approve ${approval.customerName}. ${err instanceof Error ? err.message : 'Please try again.'}` });
     } finally {
       setSaving(false);
     }
@@ -297,6 +315,12 @@ export default function PendingApprovalsPage() {
           Review new signup requests and verify customer details before approval
         </p>
       </div>
+
+      {notice && (
+        <p role="status" style={{ fontFamily: 'var(--pc-sans)', fontSize: 13, lineHeight: 1.5, margin: 0, color: notice.ok ? 'var(--pc-fg-2)' : 'var(--pc-danger)' }}>
+          {notice.text}
+        </p>
+      )}
 
       {/* Stats */}
       {(() => {

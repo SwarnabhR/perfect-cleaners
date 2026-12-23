@@ -51,6 +51,8 @@ export default function ProfilePage() {
 
   const [name,       setName]       = useState('');
   const [email,      setEmail]      = useState('');
+  const [savedPhone, setSavedPhone] = useState('');
+  const [newPhone,   setNewPhone]   = useState('');
   const [fetched,    setFetched]    = useState(false);
   const [saving,     setSaving]     = useState(false);
   const [saved,      setSaved]      = useState(false);
@@ -69,7 +71,7 @@ export default function ProfilePage() {
     getDoc(doc(db, 'customers', user.uid)).then(snap => {
       if (snap.exists()) {
         const d = snap.data();
-        setName(d.name ?? ''); setEmail(d.email ?? '');
+        setName(d.name ?? ''); setEmail(d.email ?? ''); setSavedPhone(d.phone ?? '');
         setHasCreatedAt(!!d.createdAt);
       } else {
         setHasCreatedAt(false);
@@ -78,16 +80,26 @@ export default function ProfilePage() {
     });
   }, [user]);
 
+  const knownPhone = user?.phoneNumber ?? savedPhone;
+
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
     if (!user) return;
+    // Email and Google accounts have no number in their sign-in token: keep the
+    // one on the profile, or take one now if the profile has none.
+    if (!knownPhone && !/^[6-9]\d{9}$/.test(newPhone)) {
+      setError('Enter a 10-digit mobile number starting with 6, 7, 8 or 9.');
+      return;
+    }
+    const phoneToSave = knownPhone || `+91${newPhone}`;
     setSaving(true); setError('');
     try {
       await setDoc(doc(db, 'customers', user.uid), {
-        name: name.trim(), email: email.trim(), phone: user.phoneNumber ?? '',
+        name: name.trim(), email: email.trim(), phone: phoneToSave,
         ...(!hasCreatedAt && { createdAt: serverTimestamp() }),
         updatedAt: serverTimestamp(),
       }, { merge: true });
+      setSavedPhone(phoneToSave);
       setHasCreatedAt(true);
       setSaved(true);
       if (savedTimer.current) clearTimeout(savedTimer.current);
@@ -106,8 +118,8 @@ export default function ProfilePage() {
   );
   if (!user || !fetched) return null;
 
-  const phone = user.phoneNumber
-    ? `+91 ${user.phoneNumber.replace('+91', '').slice(0, 5)} ${user.phoneNumber.replace('+91', '').slice(5)}`
+  const phone = knownPhone
+    ? `+91 ${knownPhone.replace('+91', '').slice(0, 5)} ${knownPhone.replace('+91', '').slice(5)}`
     : '';
 
   return (
@@ -120,7 +132,7 @@ export default function ProfilePage() {
 
         {/* Avatar + identity */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--pc-space-5)' }}>
-          <Avatar name={name} phone={user.phoneNumber ?? ''} />
+          <Avatar name={name} phone={knownPhone} />
           <div>
             <p style={{ fontFamily: 'var(--pc-sans)', fontSize: 18, fontWeight: 500, color: 'var(--pc-fg)', margin: 0 }}>{name || 'Your profile'}</p>
             <p style={{ fontFamily: 'var(--pc-mono)', fontSize: 12, color: 'var(--pc-fg-3)', margin: '4px 0 0', letterSpacing: '0.04em' }}>{phone}</p>
@@ -142,8 +154,17 @@ export default function ProfilePage() {
             </div>
             <div>
               <label style={labelStyle}>Mobile number</label>
-              <input type="text" value={phone} readOnly style={{ ...inputStyle, color: 'var(--pc-fg-3)', cursor: 'not-allowed' }} />
-              <p style={{ fontFamily: 'var(--pc-sans)', fontSize: 12, color: 'var(--pc-fg-4)', marginTop: 6 }}>Linked to your account — cannot be changed.</p>
+              {knownPhone ? (
+                <input type="text" value={phone} readOnly aria-label="Mobile number" style={{ ...inputStyle, color: 'var(--pc-fg-3)', cursor: 'not-allowed' }} />
+              ) : (
+                <input
+                  type="tel" inputMode="numeric" autoComplete="tel-national" placeholder="98765 43210" aria-label="Mobile number"
+                  value={newPhone} onChange={e => setNewPhone(e.target.value.replace(/\D/g, '').slice(0, 10))} style={inputStyle}
+                />
+              )}
+              <p style={{ fontFamily: 'var(--pc-sans)', fontSize: 12, color: 'var(--pc-fg-4)', marginTop: 6 }}>
+                {knownPhone ? 'Linked to your account — cannot be changed.' : 'We call this number about your cleanings and bill.'}
+              </p>
             </div>
             {error && <p style={{ fontFamily: 'var(--pc-sans)', fontSize: 13, color: 'var(--pc-danger)', margin: 0 }}>{error}</p>}
             <button type="submit" disabled={saving || !name.trim()} style={{ padding: '13px 0', borderRadius: 999, background: saved ? 'var(--pc-sage)' : 'var(--pc-warm)', color: saved ? 'var(--pc-sage-ink)' : 'var(--pc-ink)', border: 'none', fontFamily: 'var(--pc-sans)', fontSize: 13, fontWeight: 600, letterSpacing: '0.06em', textTransform: 'uppercase', cursor: (saving || !name.trim()) ? 'not-allowed' : 'pointer', opacity: saving ? 0.6 : 1, transition: 'background 0.2s, opacity 0.15s' }}>

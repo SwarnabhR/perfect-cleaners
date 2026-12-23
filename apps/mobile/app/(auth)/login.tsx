@@ -13,8 +13,7 @@ import { useSharedStyles } from '../../theme/sharedStyles';
 import AuthScreenShell from '../../components/AuthScreenShell';
 import BrandLogo from '../../components/BrandLogo';
 import {
-  MIN_PASSWORD_LENGTH, authErrorMessage, discardNewGoogleAccount, routeAfterSignIn, sendPasswordReset,
-  signInWithGoogle, signInWithPassword, signUpWithEmail,
+  authErrorMessage, discardNewGoogleAccount, routeAfterSignIn, sendPasswordReset, signInWithGoogle, signInWithPassword,
 } from '../../lib/authFlow';
 
 const DEMO_PROFILE = JSON.stringify({
@@ -23,26 +22,19 @@ const DEMO_PROFILE = JSON.stringify({
   address: { line1: 'B-204, Kavi Nagar', area: 'Indirapuram', city: 'Ghaziabad' },
 });
 
-type Mode = 'signin' | 'signup';
 type Busy = null | 'password' | 'google' | 'reset';
 
 export default function LoginScreen() {
-  const [mode,       setMode]       = useState<Mode>('signin');
   const [identifier, setIdentifier] = useState('');
   const [password,   setPassword]   = useState('');
-  const [confirm,    setConfirm]    = useState('');
   const [showPass,   setShowPass]   = useState(false);
   const [busy,       setBusy]       = useState<Busy>(null);
   const passwordRef = useRef<TextInput>(null);
-  const confirmRef  = useRef<TextInput>(null);
   const router = useRouter();
   const c  = useThemeColors();
   const ss = useSharedStyles();
 
-  const signup = mode === 'signup';
-  const ready = signup
-    ? identifier.includes('@') && password.length >= MIN_PASSWORD_LENGTH && confirm.length > 0
-    : identifier.trim().length > 0 && password.length > 0;
+  const ready = identifier.trim().length > 0 && password.length > 0;
 
   async function finish() {
     const uid = auth().currentUser?.uid;
@@ -52,14 +44,12 @@ export default function LoginScreen() {
 
   async function handleSubmit() {
     if (!ready || busy) return;
-    if (signup && password !== confirm) { showDialog('Passwords differ', 'The two passwords do not match.'); return; }
     setBusy('password');
     try {
-      if (signup) await signUpWithEmail(identifier, password);
-      else await signInWithPassword(identifier, password);
+      await signInWithPassword(identifier, password);
       await finish();
     } catch (err) {
-      showDialog(signup ? 'Could not create account' : 'Sign-in failed', authErrorMessage(err));
+      showDialog('Sign-in failed', authErrorMessage(err));
     } finally {
       setBusy(null);
     }
@@ -71,31 +61,20 @@ export default function LoginScreen() {
     try {
       const result = await signInWithGoogle();
       if (result === 'existing') await finish();
-      if (result === 'new') askNewGoogleAccount();
+      if (result === 'new') {
+        // Nobody uses this Gmail yet. Keeping the empty account Firebase just made
+        // would open an empty app, and block staff from ever linking the Gmail.
+        await discardNewGoogleAccount();
+        showDialog(
+          'Gmail not linked yet',
+          'Staff: sign in with your username and password, then link this Gmail from your profile. Residents: create your account at perfectcleaners.co.in.',
+        );
+      }
     } catch (err) {
       showDialog('Google sign-in failed', authErrorMessage(err));
     } finally {
       setBusy(null);
     }
-  }
-
-  // Staff who have not linked their Gmail yet would otherwise land in an empty
-  // customer account, with no hint why their work is missing.
-  function askNewGoogleAccount() {
-    const run = (task: () => Promise<void>) => async () => {
-      setBusy('google');
-      try { await task(); }
-      catch (err) { showDialog('Google sign-in failed', authErrorMessage(err)); }
-      finally { setBusy(null); }
-    };
-    showDialog(
-      'Gmail not linked yet',
-      'Staff: sign in with your username and password, then link this Gmail from your profile. Customers can create a new account with it.',
-      [
-        { text: 'Use username', style: 'cancel', onPress: run(discardNewGoogleAccount) },
-        { text: 'New account', onPress: run(finish) },
-      ],
-    );
   }
 
   async function handleForgot() {
@@ -115,11 +94,6 @@ export default function LoginScreen() {
     }
   }
 
-  function switchMode() {
-    setMode(m => (m === 'signin' ? 'signup' : 'signin'));
-    setPassword(''); setConfirm('');
-  }
-
   async function devEnter(role: 'customer' | 'worker') {
     await AsyncStorage.setItem('@pc/onboarding', DEMO_PROFILE);
     router.replace(role === 'customer' ? '/(customer)/' : '/(worker)/');
@@ -132,18 +106,18 @@ export default function LoginScreen() {
       </View>
 
       <View style={s.form}>
-        <Text style={ss.fieldLabel}>{signup ? 'EMAIL' : 'USERNAME, PHONE OR EMAIL'}</Text>
+        <Text style={ss.fieldLabel}>USERNAME, PHONE OR EMAIL</Text>
         <TextInput
           style={[ss.formInput, s.input]}
           value={identifier}
           onChangeText={setIdentifier}
-          placeholder={signup ? 'you@example.com' : 'Username or 98765 43210'}
+          placeholder="Username or 98765 43210"
           placeholderTextColor={c.fg4}
           keyboardType="email-address"
           autoCapitalize="none"
           autoCorrect={false}
-          autoComplete={signup ? 'email' : 'username'}
-          textContentType={signup ? 'emailAddress' : 'username'}
+          autoComplete="username"
+          textContentType="username"
           returnKeyType="next"
           onSubmitEditing={() => passwordRef.current?.focus()}
           editable={!busy}
@@ -156,15 +130,15 @@ export default function LoginScreen() {
             style={[ss.formInput, s.input, s.passwordInput]}
             value={password}
             onChangeText={setPassword}
-            placeholder={signup ? `At least ${MIN_PASSWORD_LENGTH} characters` : 'Password'}
+            placeholder="Password"
             placeholderTextColor={c.fg4}
             secureTextEntry={!showPass}
             autoCapitalize="none"
             autoCorrect={false}
-            autoComplete={signup ? 'new-password' : 'current-password'}
-            textContentType={signup ? 'newPassword' : 'password'}
-            returnKeyType={signup ? 'next' : 'done'}
-            onSubmitEditing={() => (signup ? confirmRef.current?.focus() : void handleSubmit())}
+            autoComplete="current-password"
+            textContentType="password"
+            returnKeyType="done"
+            onSubmitEditing={() => void handleSubmit()}
             editable={!busy}
           />
           <TouchableOpacity
@@ -178,31 +152,9 @@ export default function LoginScreen() {
           </TouchableOpacity>
         </View>
 
-        {signup ? (
-          <>
-            <Text style={[ss.fieldLabel, s.labelGap]}>CONFIRM PASSWORD</Text>
-            <TextInput
-              ref={confirmRef}
-              style={[ss.formInput, s.input]}
-              value={confirm}
-              onChangeText={setConfirm}
-              placeholder="Repeat password"
-              placeholderTextColor={c.fg4}
-              secureTextEntry={!showPass}
-              autoCapitalize="none"
-              autoCorrect={false}
-              autoComplete="new-password"
-              textContentType="newPassword"
-              returnKeyType="done"
-              onSubmitEditing={() => void handleSubmit()}
-              editable={!busy}
-            />
-          </>
-        ) : (
-          <TouchableOpacity style={s.forgot} onPress={handleForgot} disabled={Boolean(busy)}>
-            <Text style={[s.linkText, { color: c.fg3 }]}>{busy === 'reset' ? 'Sending…' : 'Forgot password?'}</Text>
-          </TouchableOpacity>
-        )}
+        <TouchableOpacity style={s.forgot} onPress={handleForgot} disabled={Boolean(busy)}>
+          <Text style={[s.linkText, { color: c.fg3 }]}>{busy === 'reset' ? 'Sending…' : 'Forgot password?'}</Text>
+        </TouchableOpacity>
 
         <TouchableOpacity
           style={[ss.primaryBtn, s.primary, (!ready || Boolean(busy)) && ss.primaryBtnOff]}
@@ -212,7 +164,7 @@ export default function LoginScreen() {
         >
           {busy === 'password'
             ? <ActivityIndicator color={c.ink} />
-            : <Text style={ss.primaryBtnText}>{signup ? 'CREATE ACCOUNT' : 'SIGN IN'}</Text>}
+            : <Text style={ss.primaryBtnText}>SIGN IN</Text>}
         </TouchableOpacity>
 
         <View style={s.dividerRow}>
@@ -232,18 +184,9 @@ export default function LoginScreen() {
             : <Text style={[ss.ghostBtnText, { color: c.fg }]}>CONTINUE WITH GOOGLE</Text>}
         </TouchableOpacity>
 
-        <TouchableOpacity style={s.switch} onPress={switchMode} disabled={Boolean(busy)}>
-          <Text style={[s.linkText, { color: c.fg3 }]}>
-            {signup ? 'Already have an account? ' : 'New here? '}
-            <Text style={{ color: c.fg, fontFamily: typography.sansMedium }}>{signup ? 'Sign in' : 'Create an account'}</Text>
-          </Text>
-        </TouchableOpacity>
-
-        {!signup ? (
-          <Text style={[s.disclaimer, { color: c.fg4 }]}>
-            Staff: sign in with your username or phone number and the password your manager set.
-          </Text>
-        ) : null}
+        <Text style={[s.disclaimer, { color: c.fg4 }]}>
+          Staff: sign in with your username or phone number and the password your manager set.
+        </Text>
 
         <Text style={[s.disclaimer, { color: c.fg4 }]}>
           By continuing you agree to our Terms of Service and Privacy Policy.
@@ -282,7 +225,6 @@ const s = StyleSheet.create({
   dividerText:   { fontFamily: typography.mono, fontSize: 10, letterSpacing: 1.2 },
   google:        { minHeight: 52 },
   dim:           { opacity: 0.5 },
-  switch:        { alignItems: 'center', minHeight: 44, justifyContent: 'center' },
   linkText:      { fontFamily: typography.sans, fontSize: 13 },
   disclaimer:    { fontFamily: typography.sans, fontSize: 11, textAlign: 'center', lineHeight: 16 },
   // DEV panel — hardcoded orange tones intentional (debug UI, not themed)

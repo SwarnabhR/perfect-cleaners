@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { FlatList, View, ActivityIndicator, TouchableOpacity } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 import auth from '@react-native-firebase/auth';
@@ -55,6 +55,16 @@ export default function WorkersScreen() {
     () => {},
   ), []);
 
+  // Workers from the OTP days have no password and are locked out until one is
+  // set. Only the server can see that; without signal the hint is just absent.
+  const [signIn, setSignIn] = useState<Record<string, { password: boolean; google: boolean }>>({});
+  const loadSignIn = useCallback(() => {
+    adminPost<{ workers: typeof signIn }>('/api/admin/worker', { action: 'sign-in-status' })
+      .then(res => setSignIn(res.workers)).catch(() => {});
+  }, []);
+  useEffect(loadSignIn, [loadSignIn, workers.length]);
+  const lockedOut = (w: WorkerRow) => Boolean(signIn[w.id]) && !signIn[w.id].password && !signIn[w.id].google;
+
   const selected = workers.find(w => w.id === selectedId) ?? null;
   useEffect(() => { if (selected) setPicked(assignedIds(selected)); }, [selected?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -82,7 +92,9 @@ export default function WorkersScreen() {
       if (formOpen === 'edit' && selected) {
         // First, because the server can refuse it (name already taken).
         if (username && username !== selected.username) await adminPost('/api/auth/username', { uid: selected.id, username });
-        await firestore().collection('workers').doc(selected.id).update({ name: name.trim(), phone: `+91${phone}` });
+        // Server-side, because the phone number is also what they sign in with.
+        const res = await adminPost<{ loginChanged?: boolean }>('/api/admin/worker', { action: 'update', uid: selected.id, name: name.trim(), phone });
+        if (res.loginChanged) showDialog('Number changed', `${name.trim()} now signs in with +91 ${phone}. The old number no longer works.`);
       } else {
         // Creates (or finds) the phone-auth user and the workers doc server-side.
         const idToken = await auth().currentUser?.getIdToken();
@@ -106,6 +118,7 @@ export default function WorkersScreen() {
     try {
       await adminPost('/api/admin/set-worker-password', { uid: selected.id, password });
       setFormOpen(null);
+      loadSignIn();
       showDialog('Password set', `${selected.name ?? 'The worker'} can now sign in with ${selected.username ?? selected.phone ?? 'their phone number'} and this password. Any phone they were signed in on is signed out.`);
     } catch (err) {
       showDialog('Could not set password', err instanceof Error ? err.message : 'Please try again.');
@@ -134,13 +147,16 @@ export default function WorkersScreen() {
   }
 
   function remove(w: WorkerRow) {
-    showDialog('Remove worker', `Remove ${w.name ?? 'this worker'}? They will no longer be able to sign in to the worker app.`, [
+    showDialog('Remove worker', `Remove ${w.name ?? 'this worker'}? They lose access to the worker app straight away and come off every tower roster and upcoming cleaning. Past work stays in the logs.`, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Remove', style: 'destructive', onPress: async () => {
           try {
-            await firestore().collection('workers').doc(w.id).delete();
+            const { unassigned } = await adminPost<{ unassigned: number }>('/api/admin/worker', { action: 'remove', uid: w.id });
             setSelectedId(null);
+            if (unassigned > 0) {
+              showDialog('Worker removed', `${unassigned} upcoming cleaning${unassigned === 1 ? ' has' : 's have'} no worker now. Assign someone from Schedule.`);
+            }
           } catch (err) {
             showDialog('Could not remove', err instanceof Error ? err.message : 'Please try again.');
           }
@@ -195,6 +211,7 @@ export default function WorkersScreen() {
                   <CallBtn phone={w.phone} name={w.name} />
                 </Row>
                 {w.username ? <Mono>@{w.username}</Mono> : null}
+                {lockedOut(w) ? <Mono color={c.danger}>CANNOT SIGN IN · SET A PASSWORD</Mono> : null}
                 <Mono color={st === 'Available' ? c.success : st === 'On job' ? c.warning : c.fg3}>{st.toUpperCase()}</Mono>
                 <Meta>{names.length ? names.join(', ') : 'No society assigned'}</Meta>
                 <Mono>{w.carsCompletedToday ?? 0} CARS TODAY · {w.totalJobs ?? 0} JOBS · {typeof w.rating === 'number' ? `${w.rating.toFixed(1)}★` : 'NO RATING'}</Mono>
@@ -208,14 +225,20 @@ export default function WorkersScreen() {
         visible={Boolean(selected) && formOpen === null}
         title={selected?.name ?? 'Worker'}
         onClose={() => setSelectedId(null)}
-        footer={selected ? (
+        // Four buttons do not fit one row on a phone: "Save societies" takes
+        // over the footer only while there is a changed choice to save.
+        footer={!selected ? null : assignDirty ? (
+          <>
+            <Btn variant="ghost" label="Undo" onPress={() => setPicked(assignedIds(selected))} />
+            <Btn label="Save societies" onPress={() => saveAssignments(selected)} busy={busy} flex={1.4} />
+          </>
+        ) : (
           <>
             <Btn variant="danger" label="Remove" onPress={() => remove(selected)} />
             <Btn variant="ghost" label="Edit" onPress={() => openEdit(selected)} />
-            <Btn variant="ghost" label="Password" onPress={openPassword} />
-            <Btn label="Save societies" onPress={() => saveAssignments(selected)} disabled={!assignDirty} busy={busy} flex={1.4} />
+            <Btn variant="ghost" label="Password" onPress={openPassword} flex={1.2} />
           </>
-        ) : null}
+        )}
       >
         {selected ? (
           <>
@@ -227,6 +250,7 @@ export default function WorkersScreen() {
               <Stat label="JOBS DONE" value={String(selected.totalJobs ?? 0)} />
               <Stat label="CARS TODAY" value={String(selected.carsCompletedToday ?? 0)} />
             </StatGrid>
+            {lockedOut(selected) ? <Note danger>This worker has no password yet, so they cannot sign in. Tap Password to set one.</Note> : null}
             <KV label="Username" value={selected.username ?? 'Not set'} />
             <KV label="Rating" value={typeof selected.rating === 'number' ? `${selected.rating.toFixed(1)} / 5` : '—'} />
             <KV label="Joined" value={selected.createdAt ? toDate(selected.createdAt).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }) : '—'} />

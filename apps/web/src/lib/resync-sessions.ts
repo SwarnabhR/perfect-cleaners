@@ -162,6 +162,9 @@ export async function resyncUpcomingSessions(
             // Not on this session at all yet — the admin-approval call site
             // (session generated before this customer went active), or a
             // vehicle added to the record after the session already existed.
+            // Only active residents are cleaned: editing a paused one must not
+            // put their car back on the lists.
+            if ((record as { status?: string }).status !== 'active') continue;
             updatedCars = [...updatedCars, fresh as unknown as Record<string, unknown>];
             changed = true;
             continue;

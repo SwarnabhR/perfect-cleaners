@@ -91,7 +91,7 @@ export default function WorkerProfileTab() {
   }
 
   const name     = worker?.name ?? '—';
-  const phone    = auth().currentUser?.phoneNumber ?? '';
+  const phone    = worker?.phone ?? auth().currentUser?.phoneNumber ?? '';
   const initials = name.split(' ').map(w => w[0]).slice(0, 2).join('').toUpperCase();
   const rating   = (worker?.rating  ?? 0).toFixed(1);
   const jobs     = worker?.totalJobs ?? 0;

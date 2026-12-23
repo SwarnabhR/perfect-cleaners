@@ -116,9 +116,12 @@ function SelfSignupForm({
   userName,
 }: {
   userId: string;
-  userPhone: string | null;
+  userPhone: string;
   userName: string | null;
 }) {
+  // null until edited, so the number still fills in if the profile loads late.
+  const [phoneInput, setPhoneInput] = useState<string | null>(null);
+  const phone = phoneInput ?? userPhone.replace(/^\+91/, '');
   const [societies, setSocieties] = useState<LiveSociety[]>([]);
   const [name, setName] = useState(userName ?? '');
   const [societyId, setSocietyId] = useState('');
@@ -176,6 +179,12 @@ function SelfSignupForm({
       setError('Please fill in all required fields.');
       return;
     }
+    // Approval happens over a phone call, so a request without a number is stuck.
+    if (!/^[6-9]\d{9}$/.test(phone)) {
+      setError('Enter a 10-digit mobile number starting with 6, 7, 8 or 9.');
+      return;
+    }
+    const customerPhone = `+91${phone}`;
     setError(''); setSubmitting(true);
     try {
       const carPlate = plate.trim().toUpperCase();
@@ -195,7 +204,7 @@ function SelfSignupForm({
         ...(parkingNumber.trim() ? { parkingNumber: parkingNumber.trim() } : {}),
         customerId:            userId,
         customerName:          name.trim(),
-        customerPhone:         userPhone ?? '',
+        customerPhone,
         carPlate, carMake: make.trim(), carModel: model.trim(), carCategory: 'car',
         ...(twoWheelerVehicle ? { twoWheelerPlate: twoWheelerVehicle.plate, twoWheelerMake: twoWheelerVehicle.make, twoWheelerModel: twoWheelerVehicle.model } : {}),
         preferredCleaningTime: preferredTime,
@@ -207,7 +216,7 @@ function SelfSignupForm({
 
       await addDoc(collection(db, 'customerSocietyRecords'), {
         customerId:            userId,
-        customerPhone:         userPhone ?? '',
+        customerPhone,
         societyId, societyName, tower,
         unitNumber:            unitNumber.trim(),
         ...(parkingNumber.trim() ? { parkingNumber: parkingNumber.trim() } : {}),
@@ -252,6 +261,19 @@ function SelfSignupForm({
             type="text" required value={name} onChange={e => setName(e.target.value)}
             placeholder="Full name" style={inputStyle}
           />
+        </div>
+
+        {/* Phone */}
+        <div>
+          <label style={fieldLabel} htmlFor="signup-phone">Mobile number *</label>
+          <input
+            id="signup-phone" type="tel" inputMode="numeric" autoComplete="tel-national" required
+            value={phone} onChange={e => setPhoneInput(e.target.value.replace(/\D/g, '').slice(0, 10))}
+            placeholder="98765 43210" style={inputStyle}
+          />
+          <p style={{ fontFamily: 'var(--pc-sans)', fontSize: 12, color: 'var(--pc-fg-4)', margin: '6px 0 0' }}>
+            We call this number to confirm. If your society already registered you, use the same number.
+          </p>
         </div>
 
         {/* Society + tower */}
@@ -760,7 +782,7 @@ function CleaningDaysSection({
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
 export default function CleaningPage() {
-  const { user, loading } = useCustomerAuth();
+  const { user, loading, phone } = useCustomerAuth();
   const router   = useRouter();
   const pathname = usePathname();
 
@@ -843,6 +865,9 @@ export default function CleaningPage() {
           // up here going forward instead of prompting self-signup again.
           // One attempt per mount; the primary listener above re-fires once
           // the claim lands, since the record's customerId now matches.
+          // Only a phone in the sign-in token is proof enough to do this here:
+          // email and Google accounts typed theirs in, so an admin links them
+          // when approving their request (lib/link-enrolment.ts).
           if (!claimAttempted && user.phoneNumber) {
             claimAttempted = true;
             getDocs(query(
@@ -1028,7 +1053,7 @@ export default function CleaningPage() {
             {user && (
               <SelfSignupForm
                 userId={user.uid}
-                userPhone={user.phoneNumber}
+                userPhone={phone}
                 userName={user.displayName}
               />
             )}

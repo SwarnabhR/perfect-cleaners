@@ -16,6 +16,7 @@ import { typography, spacing, radii } from '@pc/tokens';
 import OfflineStrip from '../../../components/OfflineStrip';
 import { dayBucket, toDate, useNowTick } from '../../../lib/sessions';
 import { useConnectivity } from '../../../lib/connectivity';
+import { leaveWorkerArea } from '../../../lib/authFlow';
 import { sun, say } from '../../../theme/worker';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -50,7 +51,9 @@ export default function WorkerHome() {
     if (!uid) return;
     return firestore().collection('workers').doc(uid).onSnapshot(snap => {
       if (snap.exists()) setWorker({ ...(snap.data() as Worker), id: snap.id });
-    });
+      // Only the server's word counts: an empty cache is not a removal.
+      else if (!snap.metadata.fromCache) void leaveWorkerArea(uid).catch(() => {});
+    }, err => console.warn('[WorkerHome] profile:', err.message));
   }, [uid]);
 
   // Every cleaning session this worker is assigned to; bucketed by day below.

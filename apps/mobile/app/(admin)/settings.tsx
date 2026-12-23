@@ -23,7 +23,7 @@ interface SettingsDoc {
 const DEFAULTS: SettingsDoc = {
   notifs:       { email: true, sms: true, push: false },
   integrations: { razorpay: true, googleCalendar: false, whatsapp: true },
-  business:     { name: 'Perfect Cleaners', email: 'ops@perfectcleaners.in', phone: '+91 98765 43210', gst: '' },
+  business:     { name: 'Perfect Cleaners', email: '', phone: '', gst: '' },
   society:      { defaultPricePerWash: 150, defaultSchedule: 'Mon,Wed,Fri · 9:00 AM', defaultTime: 9 },
 };
 
@@ -32,10 +32,15 @@ export default function SettingsScreen() {
   const [doc, setDoc] = useState<SettingsDoc>(DEFAULTS);
   const [price, setPrice] = useState(String(DEFAULTS.society.defaultPricePerWash));
   const [loading, setLoading] = useState(true);
+  // Saving writes the whole form, so it is only offered once the real values
+  // are in it: otherwise the defaults would replace the business's details.
+  const [loadFailed, setLoadFailed] = useState(false);
   const { isOnline } = useConnectivity();
 
-  useEffect(() => {
+  function load() {
+    setLoading(true);
     firestore().collection('settings').doc('operator').get().then(snap => {
+      if (!snap.exists() && snap.metadata.fromCache) throw new Error('offline'); // not "no settings yet"
       if (snap.exists()) {
         const d = snap.data() as Partial<SettingsDoc>;
         const merged: SettingsDoc = {
@@ -47,8 +52,10 @@ export default function SettingsScreen() {
         setDoc(merged);
         setPrice(String(merged.society.defaultPricePerWash));
       }
-    }).catch(() => {}).finally(() => setLoading(false));
-  }, []);
+      setLoadFailed(false);
+    }).catch(() => setLoadFailed(true)).finally(() => setLoading(false));
+  }
+  useEffect(load, []);
 
   const set = <K extends keyof SettingsDoc>(section: K, patch: Partial<SettingsDoc[K]>) =>
     setDoc(d => ({ ...d, [section]: { ...d[section], ...patch } }));
@@ -104,6 +111,17 @@ export default function SettingsScreen() {
   return (
     <AdminScreen back eyebrow="[CONFIGURATION]" title="Settings">
       <ScrollView contentContainerStyle={listStyle} keyboardShouldPersistTaps="handled">
+        {loadFailed ? (
+          <Card style={{ gap: spacing[3] }}>
+            <Mono>BUSINESS SETTINGS</Mono>
+            <Meta>
+              Could not load these settings. Check your connection and try again. Only the owner can view and change them.
+            </Meta>
+            <View style={{ flexDirection: 'row' }}>
+              <Btn label="Try again" variant="ghost" onPress={load} />
+            </View>
+          </Card>
+        ) : <>
         <Card>
           <Mono>NOTIFICATION PREFERENCES</Mono>
           <ToggleRow label="Email notifications" hint="Booking confirmations, reminders and receipts" value={doc.notifs.email} onChange={v => set('notifs', { email: v })} />
@@ -142,6 +160,7 @@ export default function SettingsScreen() {
         <View style={{ flexDirection: 'row' }}>
           <Btn label="Save settings" onPress={save} />
         </View>
+        </>}
 
         <SignInMethods username={username} />
 

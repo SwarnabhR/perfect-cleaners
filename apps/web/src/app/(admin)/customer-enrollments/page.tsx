@@ -1284,26 +1284,20 @@ export default function CustomerEnrollmentsPage() {
   async function handleToggleStatus(record: LiveRecord) {
     const nextStatus = record.status === 'active' ? 'paused' : 'active';
     try {
-      await setDoc(
-        doc(db, 'customerSocietyRecords', record.id),
-        {
-          status: nextStatus,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-
-      // Pausing/reactivating changes how many cars the society's worker
-      // roster is actually cleaning — keep the society-level counters in step.
-      // One resident, however many vehicles they park with us.
-      const carCount = record.cars?.length ?? 1;
-      const sign = nextStatus === 'active' ? 1 : -1;
-      updateDoc(doc(db, 'societies', record.societyId), {
-        activeResidents: increment(sign),
-        vehicleCount:    increment(sign * carCount),
-      }).catch(err => console.warn('[CustomerEnrollments] society counter update failed:', err));
+      // The server also keeps the society's counters in step and, on resume,
+      // puts the resident's cars back on cleaning lists that already exist.
+      const token = await auth.currentUser?.getIdToken();
+      const res = await fetch('/api/admin/update-society-record', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token ?? ''}` },
+        body: JSON.stringify({ recordId: record.id, changes: { status: nextStatus } }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error ?? 'Could not update this resident.');
+      }
     } catch (err: unknown) {
-      console.error('[CustomerEnrollments] toggle status failed:', err instanceof Error ? err.message : err);
+      window.alert(err instanceof Error ? err.message : 'Could not update this resident.');
     }
   }
 

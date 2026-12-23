@@ -30,6 +30,8 @@ export default function OperationsScreen() {
   const [notifItems, setNotifItems] = useState<Item[]>([]);
   const [paymentItems, setPaymentItems] = useState<Item[]>([]);
   const [supportItems, setSupportItems] = useState<Item[]>([]);
+  const [enquiryItems, setEnquiryItems] = useState<Item[]>([]);
+  const [waitlistItems, setWaitlistItems] = useState<Item[]>([]);
   const [resolved, setResolved] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState<Severity | 'all'>('all');
 
@@ -121,19 +123,54 @@ export default function OperationsScreen() {
     }));
   }, () => {}), []);
 
-  useEffect(() => firestore().collectionGroup('messages').orderBy('createdAt', 'desc').limit(100).onSnapshot(snap => {
-    setSupportItems(snap.docs
-      .filter(d => d.ref.path.startsWith('support/') && d.data().status !== 'resolved' && d.data().from === 'customer')
-      .map(d => ({
-        id: d.id, kind: 'Customer support', severity: 'low' as Severity,
-        title: 'Customer message', detail: String(d.data().text ?? ''), ref: d.ref.path,
+  // A message only holds its text; who sent it is the parent document's id.
+  useEffect(() => {
+    let latest = 0;
+    const unsub = firestore().collectionGroup('messages').orderBy('createdAt', 'desc').limit(100).onSnapshot(async snap => {
+      const run = ++latest;
+      const open = snap.docs.filter(d => d.ref.path.startsWith('support/') && d.data().status !== 'resolved' && d.data().from === 'customer');
+      const uids = [...new Set(open.map(d => d.ref.path.split('/')[1]))];
+      const people = new Map(await Promise.all(uids.map(async uid => {
+        const person = await firestore().collection('customers').doc(uid).get().then(s => s.data(), () => undefined);
+        return [uid, { name: String(person?.name ?? ''), phone: String(person?.phone ?? '') }] as const;
       })));
+      if (run !== latest) return; // a newer snapshot has already been handled
+      setSupportItems(open.map(d => {
+        const from = people.get(d.ref.path.split('/')[1]);
+        return {
+          id: d.id, kind: 'Customer support', severity: 'medium' as Severity,
+          title: from?.name || 'Customer message',
+          detail: [from?.phone, String(d.data().text ?? '')].filter(Boolean).join(' · '),
+          ref: d.ref.path,
+        };
+      }));
+    }, () => {});
+    return () => { latest = -1; unsub(); };
+  }, []);
+
+  useEffect(() => firestore().collection('contactInquiries').orderBy('createdAt', 'desc').limit(100).onSnapshot(snap => {
+    setEnquiryItems(snap.docs.filter(d => d.data().status !== 'resolved').map(d => {
+      const e = d.data();
+      return {
+        id: d.id, kind: 'Website enquiry', severity: 'medium' as Severity, title: String(e.name ?? 'Enquiry'),
+        detail: [e.phone, e.email, e.service, e.message].filter(Boolean).map(String).join(' · '),
+        ref: `contactInquiries/${d.id}`,
+      };
+    }));
   }, () => {}), []);
 
-  const items = useMemo(() => [...cronItems, ...sessionItems, ...issueItems, ...notifItems, ...paymentItems, ...supportItems]
+  useEffect(() => firestore().collection('appWaitlist').orderBy('createdAt', 'desc').limit(100).onSnapshot(snap => {
+    setWaitlistItems(snap.docs.filter(d => d.data().status !== 'resolved').map(d => ({
+      id: d.id, kind: 'App waitlist', severity: 'low' as Severity, title: String(d.data().phone ?? 'Waitlist'),
+      detail: `Wants to know when the app is ready (${String(d.data().platform ?? 'any phone')}).`,
+      ref: `appWaitlist/${d.id}`,
+    })));
+  }, () => {}), []);
+
+  const items = useMemo(() => [...cronItems, ...sessionItems, ...issueItems, ...notifItems, ...paymentItems, ...supportItems, ...enquiryItems, ...waitlistItems]
     .filter(i => !resolved.has(`${i.kind}-${i.id}`))
     .sort((a, b) => ORDER[a.severity] - ORDER[b.severity]),
-  [cronItems, sessionItems, issueItems, notifItems, paymentItems, supportItems, resolved]);
+  [cronItems, sessionItems, issueItems, notifItems, paymentItems, supportItems, enquiryItems, waitlistItems, resolved]);
 
   const counts = useMemo(() => {
     const n: Record<Severity, number> = { critical: 0, high: 0, medium: 0, low: 0 };
