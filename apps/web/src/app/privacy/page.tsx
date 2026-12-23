@@ -82,7 +82,7 @@ export default function PrivacyPage() {
           <ul style={{ paddingLeft: 20, display: 'flex', flexDirection: 'column', gap: 6 }}>
             <li><strong style={{ color: 'var(--pc-fg)' }}>Service technicians:</strong> Name, vehicle details, and address to carry out the booking.</li>
             <li><strong style={{ color: 'var(--pc-fg)' }}>Payment processors:</strong> Razorpay handles payments; we do not store card numbers.</li>
-            <li><strong style={{ color: 'var(--pc-fg)' }}>SMS / OTP providers:</strong> MSG91 to verify your mobile number during sign-in.</li>
+            <li><strong style={{ color: 'var(--pc-fg)' }}>SMS provider:</strong> MSG91 delivers service updates and payment reminders to your mobile number.</li>
             <li><strong style={{ color: 'var(--pc-fg)' }}>Analytics:</strong> Aggregated, anonymised usage data with Vercel Analytics.</li>
           </ul>
         </Section>

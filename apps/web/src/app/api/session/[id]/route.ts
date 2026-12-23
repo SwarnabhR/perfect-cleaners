@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { FieldValue } from 'firebase-admin/firestore';
 import { adminFirestore, adminAuth } from '@/lib/firebase/admin';
 import { sendAndStoreSMS } from '@/lib/notify-sms';
+import { carHasOpenWork } from '@pc/firebase/src/worker';
 import { startOfIstDay } from '@pc/firebase/src/sessionTime';
 import { requireAdmin } from '@/lib/admin-server-auth';
 import { readOpId } from '@/lib/op-id';
@@ -69,7 +70,9 @@ export async function GET(
 
     const data = snap.data()!;
     const workerIds = (data.workerIds as string[] | undefined) ?? [];
-    const isAssignedWorker = workerIds.includes(decoded.uid);
+    // A removed worker's sign-in token can outlive their account by up to an hour.
+    const isAssignedWorker = workerIds.includes(decoded.uid)
+      && (await db.collection('workers').doc(decoded.uid).get()).exists;
     if (!isAssignedWorker) {
       try {
         await requireAdmin(bearer, ['operations']);
@@ -526,7 +529,9 @@ export async function POST(
         // A worker reports on the round they are walking right now. Letting
         // them flag a future day's car would hide it from the day it is
         // actually due — the same failure mode the clean_car guard prevents.
-        if (isFutureDay(data.scheduledDate)) throw new Error('CAR_NOT_DUE_YET');
+        // An admin may: residents call ahead to say the car will be away.
+        const future = isFutureDay(data.scheduledDate);
+        if (future && isAssignedWorker) throw new Error('CAR_NOT_DUE_YET');
 
         // Same per-vehicle matching as clean_car: a flat's car and its
         // two-wheeler share one customerId, so the plate is the discriminator.
@@ -576,23 +581,17 @@ export async function POST(
           updatedAt: FieldValue.serverTimestamp(),
         };
 
-        // Removing the last open car finishes the round. The admin board's
-        // toggle doesn't do this, which is how a tower whose final car was
-        // unavailable could sit 'inprogress' forever.
+        // Removing the last open car finishes the round, except on a day that
+        // hasn't come yet: its other cars may still change.
         //
         // Decided from the car array rather than completedCars >= totalCars:
         // those are stored counters, and a session whose totalCars had drifted
         // low would otherwise flip to 'done' with real pending cars still on
         // it. The array is the thing a worker actually reads.
-        const stillOpen = updatedCars.some(c => {
-          if (c.unavailable) return false;
-          const services = c.services as Record<string, { status?: string }> | undefined;
-          if (services) return Object.values(services).some(task => task.status === 'pending' || task.status === 'in_progress');
-          return c.status === 'pending' || c.status === 'in_progress';
-        });
+        const stillOpen = updatedCars.some(carHasOpenWork);
 
         let newStatus = data.status as string;
-        if (unavailable && newStatus !== 'done' && !stillOpen) {
+        if (unavailable && !future && newStatus !== 'done' && !stillOpen) {
           newStatus = 'done';
           sessionUpdate.status      = 'done';
           sessionUpdate.completedAt = FieldValue.serverTimestamp();

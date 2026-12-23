@@ -2,9 +2,8 @@
  * Authenticated-admin fixture — signs in ONCE per worker and reuses the SAME
  * page/tab for every test in that worker. See tests/fixtures/customer.ts for
  * why page-reuse (not just context-reuse) is the safe default here too.
- * Admin login takes a USERNAME (resolved server-side to the real Firebase
- * Auth email via /api/admin/resolve-username, see (admin)/login/page.tsx)
- * plus a password, submitted against the app's own bundled Firebase SDK.
+ * Admin login takes a USERNAME plus a password, checked by
+ * /api/auth/password-login (see (admin)/login/page.tsx).
  */
 import { test as base, expect, type Page } from '@playwright/test';
 

@@ -10,6 +10,7 @@ import { useCustomerAuth } from '@/lib/auth/CustomerAuthContext';
 import {
   MIN_PASSWORD_LENGTH, authErrorMessage, sendReset, signInWithGoogle, signInWithIdentifier, signUpWithEmail,
 } from '@/lib/auth/passwordSignIn';
+import { safeRedirect } from '@/lib/safe-redirect';
 import { toErrMsg } from '@/lib/api-error';
 
 type Step = 'credentials' | 'profile';
@@ -61,7 +62,7 @@ function SignInContent() {
   const [notice,     setNotice]     = useState('');
   const [resolving,  setResolving]  = useState(false);
 
-  const redirectTo = searchParams.get('from') ?? '/account';
+  const redirectTo = safeRedirect(searchParams.get('from'), '/account');
 
   // Skip login if already signed in (and profile is complete).
   // Gated on `resolving` so this doesn't fire mid-sign-in: the auth-state

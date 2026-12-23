@@ -112,32 +112,6 @@ export async function notifyWeeklyReminder(
 }
 
 /**
- * Send cleaning-missed notification
- * "🧹 Sorry, your cleaning today was skipped (worker unavailable). Next cleaning: Jun 14."
- */
-export async function notifyCleaningMissed(
-  customerPhone: string,
-  customerName: string,
-  societyName: string,
-  tower: string,
-  reason: string,
-  nextDateLabel?: string,
-) {
-  return sendNotification({
-    type: 'cleaning_missed',
-    recipientPhone: customerPhone,
-    recipientName: customerName,
-    data: {
-      customerId: customerPhone,
-      societyName,
-      tower,
-      reason,
-      nextDateLabel: nextDateLabel ?? 'your next scheduled day',
-    },
-  });
-}
-
-/**
  * Send payment reminder notification
  * "💳 Payment reminder: ₹500 due for this month's cleanings"
  */

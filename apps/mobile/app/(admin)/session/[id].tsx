@@ -15,6 +15,7 @@ import { useThemeColors } from '../../../theme';
 import { dateLabel, dayBucket, toDate, useNowTick, type LiveSession } from '../../../lib/sessions';
 import { expandTasks, taskMatches, type AdminTask } from '../../../lib/adminCars';
 import { adminPost } from '../../../lib/webApi';
+import { saveWrite } from '../../../lib/saveWrite';
 
 type Filter = 'open' | 'done' | 'all';
 type MissedReason = 'holiday' | 'worker_unavailable' | 'other';
@@ -76,7 +77,7 @@ export default function SessionDetailScreen() {
       {
         text: 'Start now', onPress: async () => {
           try {
-            await ref().set({ status: 'inprogress', startedAt: firestore.FieldValue.serverTimestamp(), updatedAt: firestore.FieldValue.serverTimestamp() }, { merge: true });
+            await saveWrite(ref().set({ status: 'inprogress', startedAt: firestore.FieldValue.serverTimestamp(), updatedAt: firestore.FieldValue.serverTimestamp() }, { merge: true }));
           } catch (err) { showDialog('Could not start', err instanceof Error ? err.message : 'Please try again.'); }
         },
       },
@@ -87,11 +88,7 @@ export default function SessionDetailScreen() {
     if (!session || pickedWorkers.length === 0) return;
     setBusy(true);
     try {
-      await ref().set({
-        workerIds: pickedWorkers,
-        workerNames: workers.filter(w => pickedWorkers.includes(w.id)).map(w => w.name),
-        updatedAt: firestore.FieldValue.serverTimestamp(),
-      }, { merge: true });
+      await adminPost('/api/admin/assign-workers', { sessionId: session.id, workerIds: pickedWorkers });
       setSheet(null);
     } catch (err) {
       showDialog('Could not reassign', err instanceof Error ? err.message : 'Please try again.');
@@ -104,42 +101,18 @@ export default function SessionDetailScreen() {
     if (!session) return;
     setBusy(true);
     try {
-      await ref().set({ status: 'missed', missedReason: reason, missedNotes: notes.trim(), autoClosedBySystem: false, updatedAt: firestore.FieldValue.serverTimestamp() }, { merge: true });
+      // The server closes the session and texts only residents whose cars were left uncleaned.
+      const res = await adminPost<{ sent: number; failed: number; noPhone: number; smsError?: boolean }>(
+        '/api/admin/mark-missed', { sessionId: session.id, reason, notes: notes.trim() }, { timeoutMs: 60_000 },
+      );
       setSheet(null);
-
-      // Best-effort: tell the affected residents, naming the next cleaning day.
-      let sent = 0;
-      try {
-        // Equality filters only (no orderBy), so no composite index is needed;
-        // a tower has at most a couple of weeks of scheduled sessions.
-        const next = await firestore().collection('cleaningSessions')
-          .where('societyId', '==', session.societyId).where('tower', '==', session.tower)
-          .where('status', '==', 'scheduled').get();
-        const nextDate = next.docs
-          .map(d => toDate(d.data().scheduledDate))
-          .filter(d => d.getTime() > toDate(session.scheduledDate).getTime())
-          .sort((a, b) => a.getTime() - b.getTime())[0];
-        const nextDateLabel = nextDate
-          ? nextDate.toLocaleDateString('en-IN', { weekday: 'short', month: 'short', day: 'numeric' })
-          : 'your next scheduled day';
-        const ids = new Set((session.cars ?? []).map(car => car.customerId));
-        const records = await firestore().collection('customerSocietyRecords')
-          .where('societyId', '==', session.societyId).where('tower', '==', session.tower).get();
-        for (const d of records.docs) {
-          const rec = d.data();
-          if (!ids.has(rec.customerId) || !rec.customerPhone) continue;
-          try {
-            await adminPost('/api/notification/send', {
-              type: 'cleaning_missed',
-              recipientPhone: rec.customerPhone,
-              recipientName: rec.customerName ?? 'there',
-              data: { customerId: rec.customerPhone, societyName: session.societyName, tower: session.tower, reason, nextDateLabel },
-            });
-            sent++;
-          } catch { /* recorded as failed server-side; keep going */ }
-        }
-      } catch { /* notification lookup failed; the session is still marked missed */ }
-      showDialog('Marked missed', sent ? `${sent} resident${sent === 1 ? '' : 's'} notified by SMS.` : 'No residents were notified.');
+      const lines = [
+        res.smsError ? 'Some residents could not be texted. Check Notifications for who was reached.' : '',
+        res.sent ? `${res.sent} resident${res.sent === 1 ? '' : 's'} notified by SMS.` : '',
+        res.failed ? `${res.failed} SMS failed.` : '',
+        res.noPhone ? `${res.noPhone} without a valid phone number.` : '',
+      ].filter(Boolean);
+      showDialog('Marked missed', lines.join('\n') || 'No cars were left uncleaned, so nobody was texted.');
     } catch (err) {
       showDialog('Could not mark missed', err instanceof Error ? err.message : 'Please try again.');
     } finally {
@@ -152,7 +125,7 @@ export default function SessionDetailScreen() {
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete', style: 'destructive', onPress: async () => {
-          try { await ref().delete(); router.back(); } catch (err) {
+          try { await saveWrite(ref().delete()); router.back(); } catch (err) {
             showDialog('Could not delete', err instanceof Error ? err.message : 'Please try again.');
           }
         },
@@ -249,7 +222,7 @@ export default function SessionDetailScreen() {
           onChange={v => setReason(v as MissedReason)}
         />
         <Field label="NOTES (OPTIONAL)" value={notes} onChangeText={setNotes} multiline />
-        <Meta>Residents in this session with a phone number get an SMS naming the next cleaning day.</Meta>
+        <Meta>Residents whose cars were not cleaned get an SMS naming the next cleaning day.</Meta>
       </Sheet>
     </AdminScreen>
   );

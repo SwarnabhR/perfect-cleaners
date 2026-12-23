@@ -36,7 +36,7 @@ function buildMessage(type: NotificationType, data: Record<string, unknown>): st
       return `💳 Payment reminder: ₹${data.amount} due for this month's cleanings. Call us to pay. -Perfect Cleaners`;
     case 'cleaning_missed': {
       const reasonLabel = MISSED_REASON_LABELS[String(data.reason)] ?? 'an issue on our end';
-      return `🧹 Sorry, your cleaning today was skipped (${reasonLabel}). Next cleaning: ${data.nextDateLabel}. -Perfect Cleaners`;
+      return `🧹 Sorry, your cleaning ${data.dateLabel ? `on ${data.dateLabel}` : 'today'} was skipped (${reasonLabel}). Next cleaning: ${data.nextDateLabel}. -Perfect Cleaners`;
     }
     default:
       return 'Message from Perfect Cleaners';

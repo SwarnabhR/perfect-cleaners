@@ -16,7 +16,7 @@ Create one additional cron-jobs.org task:
 
 | Task | Schedule | Endpoint | Purpose |
 |---|---|---|---|
-| **Cron health watchdog** | Every 15 minutes | `/api/cron/health-check` | Detects missed runs across all seven operational tasks and records the incident |
+| **Cron health watchdog** | Every 15 minutes | `/api/cron/health-check` | Detects missed runs across all eight operational tasks and records the incident |
 
 All cron calls must send `Authorization: Bearer <CRON_SECRET>`. Do not put the
 secret in a query string, as query strings are commonly retained in logs.
@@ -36,7 +36,7 @@ We have 8 operational tasks plus one health watchdog that need to run on a sched
 | **Cleanup Sessions** | Nightly 00:30 IST | `/api/cron/cleanup-sessions` | Auto-close stale `inprogress` cleaning sessions from a prior day |
 | **Reset Earnings** | Daily 00:00 IST | `/api/cron/reset-earnings` | Reset each worker's `carsCompletedToday` counter |
 
-**Process Cleaning Logs is the most operationally critical of the seven** — it's what actually charges a customer and notifies them after a car is cleaned. If it isn't registered on cron-jobs.org, cleanings happen but nobody gets billed or told.
+**Process Cleaning Logs is the most operationally critical of the eight** — it's what actually charges a customer and notifies them after a car is cleaned. If it isn't registered on cron-jobs.org, cleanings happen but nobody gets billed or told.
 
 ---
 

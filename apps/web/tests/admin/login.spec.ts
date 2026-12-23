@@ -45,7 +45,7 @@ test.describe('Admin Login', () => {
     await page.fill('input[type="password"]', 'wrongpassword');
     await page.click('button[type="submit"]');
 
-    const error = page.locator('p', { hasText: /invalid username or password|sign-in failed/i });
+    const error = page.locator('p', { hasText: /incorrect login or password|sign-in failed/i });
     await expect(error).toBeVisible({ timeout: 15_000 });
     // Should stay on login page
     await expect(page).toHaveURL(/\/login/);

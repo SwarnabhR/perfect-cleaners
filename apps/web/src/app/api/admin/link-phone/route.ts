@@ -4,11 +4,10 @@ import { adminAuth, adminFirestore } from '@/lib/firebase/admin';
 import { requireAdmin } from '@/lib/admin-server-auth';
 import { writeAdminAudit } from '@/lib/admin-audit';
 
-// The mobile app has one way in for everyone: phone number + OTP. An admin's
-// role is admins/{uid}, so their phone must sign in to the SAME Firebase user
-// as their dashboard login — this attaches the phone to that user (keeping
-// uid, role and audit history) rather than letting OTP create a second,
-// role-less account.
+// Lets an admin sign in with their phone number + password. An admin's role is
+// admins/{uid}, so the phone has to belong to the SAME Firebase user as their
+// dashboard login: this attaches it to that user, keeping uid, role and audit
+// history.
 //
 // If the number already has its own Firebase user (typically because the admin
 // tried the app before linking), that user is removed only when it is an empty
@@ -51,7 +50,7 @@ export async function POST(req: NextRequest) {
           error: 'This number already belongs to another account (a worker, admin or customer). Use a different number, or remove that account first.',
         }, { status: 409 });
       }
-      // Empty leftover from an OTP sign-in before linking: safe to drop.
+      // Empty leftover from an old phone sign-in before linking: safe to drop.
       if (customerDoc.exists) await customerDoc.ref.delete();
       await auth.deleteUser(other.uid);
     }

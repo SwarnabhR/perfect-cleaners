@@ -93,13 +93,14 @@ export default function WorkerHistoryTab() {
   const insets = useSafeAreaInsets();
   const now = useNowTick();
   const uid = auth().currentUser?.uid;
-  const { queue } = useConnectivity();
+  const { queue, isOnline } = useConnectivity();
 
   const [view, setView] = useState<Pane>('calendar');
 
   // ── Calendar ──
   const [sessions, setSessions] = useState<SessionRow[]>([]);
   const [sessLoading, setSessLoading] = useState(true);
+  const [sessFailed, setSessFailed] = useState(false);
   const [month, setMonth] = useState(() => new Date());
   const [selected, setSelected] = useState(() => new Date());
 
@@ -126,12 +127,15 @@ export default function WorkerHistoryTab() {
           });
         });
         setSessions(rows);
+        // With no signal and nothing saved on the phone, Firestore reports an empty list.
+        setSessFailed(snap.empty && snap.metadata.fromCache);
         setSessLoading(false);
       }, err => {
         console.warn('[WorkerHistory] sessions:', err.message);
+        setSessFailed(true);
         setSessLoading(false);
       });
-  }, [uid]);
+  }, [uid, isOnline]);
 
   const byDay = useMemo(() => {
     const map = new Map<string, SessionRow[]>();
@@ -294,6 +298,8 @@ export default function WorkerHistoryTab() {
 
           {sessLoading ? (
             <ActivityIndicator style={{ marginTop: spacing[6] }} color={sun.textSec} size="large" />
+          ) : sessFailed && sessions.length === 0 ? (
+            <Text style={[s.empty, { color: sun.danger }]}>Could not load your calendar. Check your internet.{'\n'}कैलेंडर लोड नहीं हुआ। इंटरनेट देखें।</Text>
           ) : daySessions.length === 0 ? (
             <Text style={s.empty}>No cleaning scheduled for this date.{'\n'}इस दिन कोई काम नहीं है।</Text>
           ) : daySessions.map(sess => {

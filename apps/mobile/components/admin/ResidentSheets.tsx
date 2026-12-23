@@ -11,6 +11,7 @@ import { useThemeColors } from '../../theme';
 import { formatClock, toDate } from '../../lib/sessions';
 import { adminPost } from '../../lib/webApi';
 import { postOrQueue } from '../../lib/outbox';
+import { saveWrite } from '../../lib/saveWrite';
 
 // Society-resident flows from the web customer-enrollments page that the People
 // tab's inline editor does not cover: adding a resident directly, the per-date
@@ -320,10 +321,13 @@ export function ResidentScheduleSheet({ record, onClose, onChanged }: {
     if (!record) return false;
     setBusy(true);
     try {
-      await firestore().collection('customerSocietyRecords').doc(record.id)
+      const saved = firestore().collection('customerSocietyRecords').doc(record.id)
         .set({ ...patch, updatedAt: firestore.FieldValue.serverTimestamp() }, { merge: true });
+      const confirmed = await saveWrite(saved);
       onChanged(local);
-      await resync(record);
+      // The server rebuilds upcoming sessions from the record, so it has to have the change first.
+      if (confirmed) await resync(record);
+      else void saved.then(() => resync(record)).catch(() => {});
       return true;
     } catch (err) {
       showDialog('Could not save', err instanceof Error ? err.message : 'Please try again.');
@@ -437,10 +441,13 @@ export function ResidentPlanSheet({ record, onClose, onChanged }: {
       paymentNotes: notes.trim(),
     };
     try {
-      await firestore().collection('customerSocietyRecords').doc(record.id)
+      const saved = firestore().collection('customerSocietyRecords').doc(record.id)
         .set({ ...patch, updatedAt: firestore.FieldValue.serverTimestamp() }, { merge: true });
+      const confirmed = await saveWrite(saved);
       onChanged(patch);
-      await resync(record);
+      // The server rebuilds upcoming sessions from the record, so it has to have the change first.
+      if (confirmed) await resync(record);
+      else void saved.then(() => resync(record)).catch(() => {});
       onClose();
     } catch (err) {
       showDialog('Could not save', err instanceof Error ? err.message : 'Please try again.');

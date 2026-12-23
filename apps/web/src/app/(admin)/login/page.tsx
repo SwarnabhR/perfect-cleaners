@@ -1,9 +1,12 @@
 'use client';
 import { useState } from 'react';
 import { Suspense } from 'react';
-import { signInWithEmailAndPassword, AuthError } from 'firebase/auth';
-import { auth } from '@pc/firebase';
+import { signOut } from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore';
+import { auth, db } from '@pc/firebase';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { authErrorMessage, signInWithIdentifier } from '@/lib/auth/passwordSignIn';
+import { safeRedirect } from '@/lib/safe-redirect';
 import Icon from '@/components/ui/Icon';
 
 function AdminLoginForm() {
@@ -13,32 +16,22 @@ function AdminLoginForm() {
   const [loading,  setLoading]  = useState(false);
   const router       = useRouter();
   const searchParams = useSearchParams();
-  const redirectTo   = searchParams.get('from') ?? '/dashboard';
+  const redirectTo   = safeRedirect(searchParams.get('from'), '/dashboard');
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError('');
     setLoading(true);
     try {
-      const res = await fetch('/api/admin/resolve-username', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: username.trim() }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error ?? 'Invalid username or password.');
+      const { user } = await signInWithIdentifier(username, password);
+      if (!(await getDoc(doc(db, 'admins', user.uid))).exists()) {
+        await signOut(auth);
+        setError('This account does not have admin access.');
         return;
       }
-      await signInWithEmailAndPassword(auth, data.email, password);
       router.replace(redirectTo);
     } catch (err: unknown) {
-      const code = (err as AuthError)?.code;
-      setError(
-        code === 'auth/invalid-credential' || code === 'auth/user-not-found'
-          ? 'Invalid username or password.'
-          : err instanceof Error ? err.message : 'Sign-in failed. Please try again.',
-      );
+      setError(authErrorMessage(err));
     } finally {
       setLoading(false);
     }

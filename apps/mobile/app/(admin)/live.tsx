@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { FlatList, View, ActivityIndicator, type ListRenderItemInfo } from 'react-native';
 import firestore from '@react-native-firebase/firestore';
+import { sessionHasOpenWork } from '@pc/firebase/src/worker';
 import { spacing } from '@pc/tokens';
 import AdminScreen from '../../components/AdminScreen';
 import CarTaskRow from '../../components/admin/CarTaskRow';
@@ -29,8 +30,9 @@ export default function LiveBoardScreen() {
   const [showDone, setShowDone] = useState(false);
   const { busyKey, onDone, onUnavailable } = useCarActions();
 
-  useEffect(() => firestore().collection('cleaningSessions').where('status', 'in', ['scheduled', 'inprogress']).onSnapshot(
-    snap => { setSessions(snap.docs.map(d => ({ id: d.id, ...d.data() }) as LiveSession)); setLoading(false); setError(''); },
+  useEffect(() => firestore().collection('cleaningSessions').where('status', 'in', ['scheduled', 'inprogress', 'missed']).onSnapshot(
+    // Keeps a day the nightly cleanup closed with cars left; one an admin marked missed is settled.
+    snap => { setSessions(snap.docs.map(d => ({ id: d.id, ...d.data() }) as LiveSession).filter(sessionHasOpenWork)); setLoading(false); setError(''); },
     err => { setError(err.message); setLoading(false); },
   ), []);
 
@@ -127,7 +129,7 @@ export default function LiveBoardScreen() {
               {error ? <Note danger>{error}</Note> : null}
             </View>
           }
-          ListEmptyComponent={<Note>{search.trim() ? 'No cars match.' : 'No open cars. Everything scheduled is done.'}</Note>}
+          ListEmptyComponent={error ? null : <Note>{search.trim() ? 'No cars match.' : 'No open cars. Everything scheduled is done.'}</Note>}
         />
       )}
     </AdminScreen>

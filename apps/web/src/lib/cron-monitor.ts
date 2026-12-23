@@ -53,9 +53,13 @@ export async function runMonitoredCron(
     const response = await handler();
     let detail: string | undefined;
     try {
-      const body = await response.clone().json() as { error?: string; errors?: number };
+      const body = await response.clone().json() as { error?: string; errors?: number | unknown[] };
       if (body.error) detail = body.error;
-      else if (typeof body.errors === 'number' && body.errors > 0) detail = `${body.errors} item error(s)`;
+      else {
+        // Some jobs count their errors, others list them.
+        const failures = Array.isArray(body.errors) ? body.errors.length : body.errors ?? 0;
+        if (failures > 0) detail = `${failures} item error(s)`;
+      }
     } catch { /* non-JSON responses are still monitored by status */ }
     await recordRun(task, response.ok && !detail ? 'success' : 'failed', detail ?? `HTTP ${response.status}`);
     return response;

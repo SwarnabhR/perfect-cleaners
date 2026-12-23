@@ -289,3 +289,19 @@ export function getCarUrgency(
   if (diff > -1) return 'due-soon';
   return 'later';
 }
+
+/**
+ * Whether a session car still has something left to clean. Cleaned cars, cars
+ * the resident skipped and cars that were not there all count as closed.
+ */
+export function carHasOpenWork(car: {
+  unavailable?: unknown;
+  status?: unknown;
+  services?: unknown;
+}): boolean {
+  if (car.unavailable) return false;
+  const isOpen = (status: unknown) => status === 'pending' || status === 'in_progress';
+  // Cars without `services` predate per-service tracking.
+  if (!car.services) return isOpen(car.status);
+  return Object.values(car.services as Record<string, { status?: unknown } | undefined>).some(task => isOpen(task?.status));
+}

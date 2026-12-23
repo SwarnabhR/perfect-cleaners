@@ -10,6 +10,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `apps/mobile/app/(admin)/` — NEW admin area (role-gated, tabs: Schedule, Approvals, Billing, People); admin status is the existence of `admins/{uid}`.
 - **Sign-in (OTP removed):** one screen, `/(auth)/login`, for everyone — username / phone / email + password, plus Google. Staff usernames are unique through the server-only `usernames/{name}` collection (`apps/web/src/lib/username.ts`), mirrored on `admins/{uid}` and `workers/{uid}`, and changed only via `/api/auth/username`. Staff link a Gmail to their own account from Profile / Settings (`components/SignInMethods.tsx`). Logic lives in `apps/mobile/lib/authFlow.ts`. Email signs in directly with Firebase; phone and username go through the web `/api/auth/password-login` (base URL `EXPO_PUBLIC_WEB_API_URL`), which checks the password and returns a custom token. Workers have no email: an admin sets their password (`/api/admin/set-worker-password`, or a password when creating them), which gives the account a placeholder `<uid>@staff.perfectcleaners.co.in` email. Google needs `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID`. The app has no "Create an account": residents sign up on the website.
 - **Editing or removing a worker** goes through `/api/admin/worker`, never a direct write to `workers/{uid}`: the phone is their login, and removal must also disable sign-in and clear tower rosters and upcoming sessions.
+- **Marking a session missed** and **changing its crew** go through `/api/admin/mark-missed` and `/api/admin/assign-workers` on web and mobile: the first texts only residents whose cars were left uncleaned (`carHasOpenWork`), the second alerts the workers who were added.
+- **Admin Firestore writes in the app** are wrapped in `saveWrite()` (`lib/saveWrite.ts`): a bare `await` on a write never settles offline.
 - Role routing lives in `apps/mobile/lib/role.ts` (`resolveRole`: `admins/{uid}` → admin, `workers/{uid}` → worker, else customer).
 - `apps/web/` and `packages/firebase/src/types.ts` — maintained as needed to support the staff app.
 
@@ -189,10 +191,10 @@ Web UI primitives live in `apps/web/src/components/ui/`:
 ## Firebase / Backend
 
 - Realtime job tracking via **Firestore** live listeners
-- Phone OTP auth via **Firebase Auth**
+- Password and Google sign-in via **Firebase Auth** (no OTP; see Current Focus)
 - Before/after photos via **Firebase Storage**
 - Push notifications via **FCM** (Expo push token → FCM, managed via `useFCM` hook)
-- Razorpay for payments (webhook handling via Cloud Functions)
+- Razorpay for payments (verified in `/api/payment/verify`; there are no Cloud Functions)
 
 All Firestore document types are defined in `packages/firebase/src/types.ts`. Use those types everywhere — never inline ad-hoc interfaces for Booking, Worker, Customer, etc.
 
@@ -387,7 +389,7 @@ All generated images are also copied to `apps/web/public/` so Next.js can serve 
 - Payment: "💳 Payment reminder: ₹500 due for this month's cleanings"
 
 **SMS Provider (live):**
-- MSG91 (`apps/web/src/lib/msg91-sms.ts`), reusing the same account already configured for OTP auth
+- MSG91 (`apps/web/src/lib/msg91-sms.ts`), needs DLT-approved templates to be delivered, see `91MSG_SETUP.md`
 - Environment: `MSG91_AUTH_KEY`
 - Every send is recorded in the `notifications` collection (`apps/web/src/lib/notify-sms.ts`) regardless of success/failure, with `status: 'sent' | 'failed'`
 

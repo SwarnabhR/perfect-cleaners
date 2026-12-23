@@ -1,9 +1,10 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { collection, query, where, onSnapshot, doc, runTransaction } from 'firebase/firestore';
-import { db, auth, resolveTowerGroups, getCarUrgency, getSessionDayBucket, buildCarSearchMatcher } from '@pc/firebase';
+import { collection, query, where, onSnapshot } from 'firebase/firestore';
+import { db, resolveTowerGroups, sessionHasOpenWork, getCarUrgency, getSessionDayBucket, buildCarSearchMatcher } from '@pc/firebase';
 import type { CleaningSession, CleaningSessionCar, TowerGroupSummary, CarUrgency, CarDueBucket, VehicleCategory } from '@pc/firebase';
+import { adminPost } from '@/lib/admin-post';
 import Card from '@/components/ui/Card';
 import CarSearchInput from '@/components/ui/CarSearchInput';
 import Eyebrow from '@/components/ui/Eyebrow';
@@ -414,6 +415,8 @@ export default function LiveCleaningPage() {
   const [towers, setTowers] = useState<Set<string>>(new Set());
   const [toggling, setToggling] = useState<string | null>(null);
   const [marking, setMarking] = useState<string | null>(null);
+  const [actionError, setActionError] = useState('');
+  const [loadError, setLoadError] = useState('');
   const [detailsCar, setDetailsCar] = useState<CarListItem | null>(null);
   const [workersById, setWorkersById] = useState<Map<string, { name: string; phone?: string }>>(new Map());
 
@@ -434,14 +437,19 @@ export default function LiveCleaningPage() {
     return onSnapshot(
       query(
         collection(db, 'cleaningSessions'),
-        where('status', 'in', ['scheduled', 'inprogress'])
+        where('status', 'in', ['scheduled', 'inprogress', 'missed'])
       ),
       snap => {
         // No date filter here — a session that missed its date used to just
         // vanish once it was no longer "today", which is what made this
         // board go empty the moment today's sessions were all marked done.
         // Bucketing into Overdue/Today/Tomorrow/Upcoming happens below.
-        const data = snap.docs.map(d => ({ id: d.id, ...d.data() } as CleaningSession & { id: string }));
+        // A day the nightly cleanup closed keeps its uncleaned cars here;
+        // one an admin marked missed is settled and stays out.
+        const data = snap.docs
+          .map(d => ({ id: d.id, ...d.data() } as CleaningSession & { id: string }))
+          .filter(sessionHasOpenWork);
+        setLoadError('');
         setSessions(data);
 
         const socs = new Set<string>();
@@ -456,6 +464,7 @@ export default function LiveCleaningPage() {
       },
       err => {
         console.warn('[LiveCleaning]', err.message);
+        setLoadError(err.message);
         setLoading(false);
       }
     );
@@ -599,60 +608,18 @@ export default function LiveCleaningPage() {
     0,
   );
 
+  // Both go through the session API, which matches the car by plate (never by
+  // its position in the list) and keeps the session's totals right.
   async function toggleUnavailable(car: CarListItem) {
     if (toggling) return;
     setToggling(`${car.sessionId}-${car.carIndex}`);
-
+    setActionError('');
     try {
-      const sessionRef = doc(db, 'cleaningSessions', car.sessionId);
-      await runTransaction(db, async tx => {
-        const snap = await tx.get(sessionRef);
-        if (!snap.exists()) return;
-        const data = snap.data();
-        const currentCars = (data.cars ?? []) as Record<string, unknown>[];
-        const target = currentCars[car.carIndex];
-        // Can't toggle a car that's already cleaned, or one that's already
-        // 'skipped' via the customer's own skipDate — this toggle is
-        // ops-only and shouldn't override that.
-        if (!target || target.status === 'skipped') return;
-
-        const makingUnavailable = !target.unavailable;
-        const newCars = currentCars.map((c, idx) => {
-          if (idx !== car.carIndex) return c;
-          const currentServices = (c.services as Record<string, { status?: string }> | undefined) ?? {};
-          const servicesNext = Object.fromEntries(Object.entries(currentServices).map(([service, task]) => [
-            service,
-            makingUnavailable && (task.status === 'pending' || task.status === 'in_progress')
-              ? { ...task, status: 'skipped' }
-              : !makingUnavailable && task.status === 'skipped' && c.status !== 'skipped'
-                ? { ...task, status: 'pending' }
-                : task,
-          ]));
-          return { ...c, ...(Object.keys(servicesNext).length ? { services: servicesNext } : {}), unavailable: makingUnavailable };
-        });
-
-        // Keeps totalCars an accurate denominator for "is this session fully
-        // done" — an unavailable car can never be completed, same reasoning
-        // as skippedCars being excluded from totalCars at creation time.
-        // Without this, a tower with an unavailable car could never satisfy
-        // completedCars >= totalCars and would sit 'inprogress' forever.
-        const services = (target.services as Record<string, { status?: string }> | undefined) ?? {};
-        if (Object.values(services).some(task => task.status === 'done')) return;
-        const taskCount = Object.values(services).filter(task => task.status !== 'skipped').length || 1;
-        const toggleCount = makingUnavailable ? Object.values(services).filter(task => task.status === 'pending' || task.status === 'in_progress').length || (services.wash || services.deepClean ? 0 : 1) : taskCount;
-        const totalCars = (data.totalCars as number | undefined) ?? currentCars.length;
-        const completedCars = newCars.reduce((sum, row) => {
-          const rowServices = row.services as Record<string, { status?: string }> | undefined;
-          return sum + (rowServices ? Object.values(rowServices).filter(task => task.status === 'done').length : row.status === 'done' ? 1 : 0);
-        }, 0);
-        tx.update(sessionRef, {
-          cars: newCars,
-          totalCars: makingUnavailable ? Math.max(0, totalCars - toggleCount) : totalCars + taskCount,
-          completedCars,
-        });
+      await adminPost(`/api/session/${encodeURIComponent(car.sessionId)}`, {
+        action: 'set_car_unavailable', customerId: car.customerId, carPlate: car.carPlate, unavailable: !car.unavailable,
       });
     } catch (err: unknown) {
-      console.error('[LiveCleaning] toggle failed:', err instanceof Error ? err.message : err);
+      setActionError(`Flat ${car.unitNumber || '—'}, ${car.carPlate}: ${err instanceof Error ? err.message : 'could not update.'}`);
     } finally {
       setToggling(null);
     }
@@ -660,19 +627,14 @@ export default function LiveCleaningPage() {
 
   async function markDone(car: CarListItem) {
     if (marking) return;
-    const key = `${car.sessionId}-${car.carIndex}-${car.service}`;
-    setMarking(key);
-
+    setMarking(`${car.sessionId}-${car.carIndex}-${car.service}`);
+    setActionError('');
     try {
-      const token = await auth.currentUser?.getIdToken();
-      const response = await fetch(`/api/session/${encodeURIComponent(car.sessionId)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ action: 'clean_car', customerId: car.customerId, carPlate: car.carPlate, service: car.service }),
+      await adminPost(`/api/session/${encodeURIComponent(car.sessionId)}`, {
+        action: 'clean_car', customerId: car.customerId, carPlate: car.carPlate, service: car.service,
       });
-      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error ?? 'Could not mark the service complete.');
     } catch (err: unknown) {
-      console.error('[LiveCleaning] mark done failed:', err instanceof Error ? err.message : err);
+      setActionError(`Flat ${car.unitNumber || '—'}, ${car.carPlate}: ${err instanceof Error ? err.message : 'could not mark clean.'}`);
     } finally {
       setMarking(null);
     }
@@ -688,6 +650,12 @@ export default function LiveCleaningPage() {
           Every not-done car, grouped by tower — overdue, today, tomorrow, and beyond. Mark unavailable to move to bottom.
         </p>
       </div>
+
+      {(loadError || actionError) && (
+        <p role="alert" style={{ fontFamily: 'var(--pc-sans)', fontSize: 13, color: 'var(--pc-danger)', margin: 0 }}>
+          {loadError ? `Could not load the board: ${loadError}. Reload the page to try again.` : actionError}
+        </p>
+      )}
 
       {/* Search — matches per car, so a level/flat/plate query leaves each
           tower card showing only the cars that matched. */}
@@ -762,7 +730,7 @@ export default function LiveCleaningPage() {
         <Card style={{ padding: 48, textAlign: 'center', fontFamily: 'var(--pc-sans)', fontSize: 13, color: 'var(--pc-fg-3)' }}>
           Loading…
         </Card>
-      ) : totalTowerGroups === 0 ? (
+      ) : loadError && sessions.length === 0 ? null : totalTowerGroups === 0 ? (
         <Card style={{ padding: 48, textAlign: 'center', fontFamily: 'var(--pc-sans)', fontSize: 13, color: 'var(--pc-fg-3)' }}>
           {searchMatcher ? (
             <>

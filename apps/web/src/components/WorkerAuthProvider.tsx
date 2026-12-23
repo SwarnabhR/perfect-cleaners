@@ -6,6 +6,7 @@ import { collection, query, where, limit, onSnapshot } from 'firebase/firestore'
 import { useRouter, usePathname, useSearchParams } from 'next/navigation';
 import { auth, db } from '@pc/firebase';
 import type { Worker } from '@pc/firebase';
+import { safeRedirect } from '@/lib/safe-redirect';
 
 interface WorkerAuthCtx {
   user:    User | null;
@@ -68,9 +69,8 @@ export function WorkerAuthProvider({ children }: { children: ReactNode }) {
       return;
     }
     if (user && worker && pathname === '/worker/login') {
-      const from = searchParams.get('from');
       // Redirect to intended page if coming via auth-guard, otherwise dashboard.
-      router.replace(from ?? '/worker/dashboard');
+      router.replace(safeRedirect(searchParams.get('from'), '/worker/dashboard'));
     }
   }, [user, worker, loading, pathname]);
 

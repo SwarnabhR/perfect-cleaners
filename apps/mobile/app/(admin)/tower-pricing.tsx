@@ -14,6 +14,7 @@ import {
 } from '../../components/admin/kit';
 import { useThemeColors } from '../../theme';
 import { toDate } from '../../lib/sessions';
+import { saveWrite } from '../../lib/saveWrite';
 
 type LiveConfig = SocietyBillingConfig & { id: string };
 interface SocietyLite { id: string; name: string; towers: string[] }
@@ -138,7 +139,8 @@ export default function TowerPricingScreen() {
         batch.update(d.ref, { startAt: computeSessionStartAt(toDate(d.data().scheduledDate), minutes), updatedAt: firestore.FieldValue.serverTimestamp() });
         n++;
       });
-      if (n) await batch.commit();
+      // Not awaited: offline it is stored on the phone and sent later, like the price itself.
+      if (n) void batch.commit().catch(() => {});
     } catch {
       // Non-fatal: the config saved, and the next generate-sessions run uses the new time.
     }
@@ -153,7 +155,7 @@ export default function TowerPricingScreen() {
     setBusy(true);
     try {
       const docId = editing?.id ?? `${form.societyId}_${form.tower}`;
-      await firestore().collection('societyBillingConfig').doc(docId).set({
+      await saveWrite(firestore().collection('societyBillingConfig').doc(docId).set({
         societyId: form.societyId, societyName: form.societyName.trim(), tower: form.tower.trim(),
         // monthlyFee mirrors Normal so pre-tier readers keep working.
         monthlyFee: num(form.normal),
@@ -168,7 +170,7 @@ export default function TowerPricingScreen() {
         currency: 'INR',
         billingDay: 1,
         updatedAt: firestore.FieldValue.serverTimestamp(),
-      });
+      }));
       await restamp(form.societyId, form.tower.trim(), minutes);
       setForm(null);
       setEditing(null);
@@ -184,7 +186,7 @@ export default function TowerPricingScreen() {
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete', style: 'destructive', onPress: async () => {
-          try { await firestore().collection('societyBillingConfig').doc(cfg.id).delete(); setForm(null); setEditing(null); } catch (err) {
+          try { await saveWrite(firestore().collection('societyBillingConfig').doc(cfg.id).delete()); setForm(null); setEditing(null); } catch (err) {
             showDialog('Could not delete', err instanceof Error ? err.message : 'Please try again.');
           }
         },

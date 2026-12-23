@@ -15,6 +15,7 @@ import type { CarUrgency } from '@pc/firebase';
 import { typography, spacing, radii } from '@pc/tokens';
 import { showDialog } from '../../components/AppDialog';
 import OfflineStrip from '../../components/OfflineStrip';
+import WorkerLoadError from '../../components/WorkerLoadError';
 import { postOrQueue, undoQueuedClean, type OutboxItem } from '../../lib/outbox';
 import { useConnectivity } from '../../lib/connectivity';
 import { dateLabel, dayBucket, toDate, useNowTick } from '../../lib/sessions';
@@ -217,9 +218,11 @@ export default function TowerDetail() {
   const [filter,   setFilter]   = useState<Filter>('left');
   const [query,    setQuery]    = useState('');
   const [undo,     setUndo]     = useState<UndoState | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   const uid = auth().currentUser?.uid;
-  const { queue, refreshPending } = useConnectivity();
+  const { queue, refreshPending, isOnline } = useConnectivity();
   const overlay = useMemo(() => queuedOverlay(queue), [queue]);
 
   // Live sessions for this tower. Day bucketing happens in render (below), so
@@ -248,12 +251,15 @@ export default function TowerDetail() {
           });
         });
         setSessions(mine);
+        // With no signal and nothing saved on the phone, Firestore reports an empty list.
+        setLoadFailed(snap.empty && snap.metadata.fromCache);
         setLoading(false);
       }, err => {
         console.warn('[TowerDetail] sessions:', err.message);
+        setLoadFailed(true);
         setLoading(false);
       });
-  }, [uid, societyId, tower]);
+  }, [uid, societyId, tower, isOnline, attempt]);
 
   const now = useNowTick();
 
@@ -492,7 +498,9 @@ export default function TowerDetail() {
 
       <OfflineStrip />
 
-      {loading ? (
+      {loadFailed && sessions.length === 0 ? (
+        <WorkerLoadError onRetry={() => { setLoadFailed(false); setLoading(true); setAttempt(n => n + 1); }} />
+      ) : loading ? (
         <ActivityIndicator style={{ marginTop: spacing[8] }} color={sun.textSec} size="large" />
       ) : (
         <FlatList

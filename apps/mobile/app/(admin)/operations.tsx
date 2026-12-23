@@ -9,6 +9,7 @@ import { Actions, Btn, Card, Chip, Chips, Meta, Mono, Note, Title, listStyle } f
 import { useThemeColors } from '../../theme';
 import { CRON_TASKS, CRON_TASK_MAX_AGE_MINUTES, cronHealthState, formatCronInterval, type CronHealthLike } from '../../lib/cron-tasks';
 import { dateLabel, toDate } from '../../lib/sessions';
+import { saveWrite } from '../../lib/saveWrite';
 
 // Mirrors the web /operations work queue: only things a person must act on.
 type Severity = 'critical' | 'high' | 'medium' | 'low';
@@ -183,7 +184,7 @@ export default function OperationsScreen() {
     const key = `${item.kind}-${item.id}`;
     setResolved(prev => new Set(prev).add(key)); // hide now; the listener confirms
     try {
-      await firestore().doc(item.ref).update({ status: 'resolved' });
+      await saveWrite(firestore().doc(item.ref).update({ status: 'resolved' }));
     } catch (err) {
       setResolved(prev => { const next = new Set(prev); next.delete(key); return next; });
       showDialog('Could not resolve', err instanceof Error ? err.message : 'Please try again.');

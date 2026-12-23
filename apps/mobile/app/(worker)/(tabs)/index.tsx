@@ -14,6 +14,7 @@ import { resolveTodaysSocieties, resolveTowerGroups, sessionHasOpenWork } from '
 import type { TowerGroupSummary } from '@pc/firebase';
 import { typography, spacing, radii } from '@pc/tokens';
 import OfflineStrip from '../../../components/OfflineStrip';
+import WorkerLoadError from '../../../components/WorkerLoadError';
 import { dayBucket, toDate, useNowTick } from '../../../lib/sessions';
 import { useConnectivity } from '../../../lib/connectivity';
 import { leaveWorkerArea } from '../../../lib/authFlow';
@@ -43,8 +44,12 @@ export default function WorkerHome() {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [loading,  setLoading]  = useState(true);
   const [toggling, setToggling] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   const uid = auth().currentUser?.uid;
+
+  const { queue, isOnline } = useConnectivity();
 
   // Live worker profile
   useEffect(() => {
@@ -83,15 +88,17 @@ export default function WorkerHome() {
           });
         });
         setSessions(all);
+        // With no signal and nothing saved on the phone, Firestore reports an empty list.
+        setLoadFailed(snap.empty && snap.metadata.fromCache);
         setLoading(false);
       }, err => {
         console.warn('[WorkerHome] sessions:', err.message);
+        setLoadFailed(true);
         setLoading(false);
       });
-  }, [uid]);
+  }, [uid, isOnline, attempt]);
 
   const now = useNowTick();
-  const { queue } = useConnectivity();
 
   // Taps made without signal are still in the outbox: count them now so a car
   // done offline isn't still "left" on this screen until the network returns.
@@ -212,7 +219,9 @@ export default function WorkerHome() {
 
       <OfflineStrip />
 
-      {!loading && !hasWork && assignedSocieties.length === 0 ? (
+      {loadFailed && sessions.length === 0 ? (
+        <WorkerLoadError onRetry={() => { setLoadFailed(false); setLoading(true); setAttempt(n => n + 1); }} />
+      ) : !loading && !hasWork && assignedSocieties.length === 0 ? (
         <View style={s.noSociety}>
           <Building2 size={32} color={sun.textSec} strokeWidth={1.75} />
           <Text style={s.noSocietyTitle}>No society assigned</Text>

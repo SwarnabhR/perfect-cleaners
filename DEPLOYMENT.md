@@ -25,23 +25,22 @@ Mark each as **Production** + **Preview** as appropriate.
 | `FIREBASE_ADMIN_PROJECT_ID` | Firebase console → Service accounts | All |
 | `FIREBASE_ADMIN_CLIENT_EMAIL` | Firebase console → Service accounts | All |
 | `FIREBASE_ADMIN_PRIVATE_KEY` | Firebase console → Service accounts → Generate new key | All |
-| `NEXT_PUBLIC_MSG91_WIDGET_ID` | msg91.com → OTP → Widget | All |
-| `NEXT_PUBLIC_MSG91_WIDGET_TOKEN` | msg91.com → OTP → Widget | All |
 | `MSG91_AUTH_KEY` | msg91.com → API → Auth Key | All |
+| `CRON_SECRET` | Generate one (see `CRON_SETUP.md`) | Production |
 | `RAZORPAY_KEY_ID` | dashboard.razorpay.com → API Keys | Production = live key; Preview = test key |
 | `RAZORPAY_KEY_SECRET` | same | Production = live key; Preview = test key |
-| `NEXT_PUBLIC_BASE_URL` | Your domain | `https://perfectcleaners.in` for Prod |
+| `NEXT_PUBLIC_BASE_URL` | Your domain | `https://perfectcleaners.co.in` for Prod |
 
 > **`FIREBASE_ADMIN_PRIVATE_KEY`**: paste the raw value from the JSON file as-is.
 > Vercel stores it correctly. Do **not** escape the newlines manually.
 
 ### 3. Custom domain
-Add `perfectcleaners.in` and `www.perfectcleaners.in` in Vercel → Domains.
+Add `perfectcleaners.co.in` and `www.perfectcleaners.co.in` in Vercel → Domains.
 Update DNS at your registrar to point to Vercel's nameservers or A record.
 
 ### 4. Firebase Auth authorised domains
 Firebase console → Authentication → Settings → Authorised domains →
-add `perfectcleaners.in` and your Vercel preview domain (`*.vercel.app`).
+add `perfectcleaners.co.in` and your Vercel preview domain (`*.vercel.app`).
 
 ---
 
@@ -59,11 +58,15 @@ eas login
 | `apps/mobile/google-services.json` | Firebase console → Android app → Download |
 | `apps/mobile/GoogleService-Info.plist` | Firebase console → iOS app → Download |
 
-### Cloud Function secret
-```bash
-# Run once before deploying functions:
-npx firebase-tools functions:secrets:set MSG91_AUTH_KEY
-```
+### App environment
+| Variable | Purpose |
+|---|---|
+| `EXPO_PUBLIC_WEB_API_URL` | Website the app calls (default `https://perfectcleaners.co.in`) |
+| `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID` | Google sign-in |
+
+### Signing key
+Every release must be signed with the same key: Android refuses to update an installed app
+signed with a different one. Create it once, keep a backup outside this repo, never commit it.
 
 ### EAS secrets (alternative to .env for CI builds)
 ```bash
@@ -107,21 +110,24 @@ eas update --channel production --message "Fix booking detail crash"
 
 ---
 
-## Cloud Functions — Firebase
+## Firebase — database rules and indexes
+
+There are no Cloud Functions; server code runs on Vercel.
 
 ```bash
-# First time: upgrade project to Blaze plan at
-# https://console.firebase.google.com/project/perfect-cleaners/usage/details
-
-# Set the SMS secret
-npx firebase-tools functions:secrets:set MSG91_AUTH_KEY
-
-# Deploy functions + Firestore rules + indexes
-npx firebase-tools deploy
+npx firebase-tools deploy --only firestore:rules,firestore:indexes --project perfect-cleaners
 ```
 
-### MSG91 DLT registration (India requirement)
-Transactional SMS in India requires a DLT-registered sender ID and template.
-1. Register at https://www.trai.gov.in/dlt
-2. Create a template in the MSG91 dashboard matching the message in `onBookingCreated`
-3. Update `sender` in `functions/src/index.ts` to your approved 6-char sender ID
+A new index takes a few minutes to build. Until then, queries that need it fail.
+
+## Scheduled jobs and SMS
+
+- Eight jobs and a watchdog run from cron-jobs.org: see `CRON_SETUP.md`. Without them no sessions
+  are created and nobody is billed.
+- SMS (MSG91) and the operator registration it needs: see `91MSG_SETUP.md`.
+
+## Order for a release
+
+1. Push to `main`: Vercel deploys the website.
+2. Deploy rules and indexes if they changed.
+3. Build the app last, since it calls the website's API.

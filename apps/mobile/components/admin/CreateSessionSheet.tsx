@@ -5,6 +5,8 @@ import { computeSessionStartAt, resolveTowerStartMinutes } from '@pc/firebase/sr
 import { showDialog } from '../AppDialog';
 import { Btn, Chip, ChipSelect, Chips, Meta, Mono, Sheet } from './kit';
 import { useThemeColors } from '../../theme';
+import { saveWrite } from '../../lib/saveWrite';
+import { adminPost } from '../../lib/webApi';
 
 interface SocietyLite { id: string; name: string; towers: string[]; roster: Record<string, string[]> }
 interface WorkerLite { id: string; name: string }
@@ -79,7 +81,7 @@ export default function CreateSessionSheet({ visible, onClose }: { visible: bool
         return;
       }
       const taskCounts = cars.map(car => Object.values(car.services ?? {}));
-      await col.doc(sessionId).set({
+      const confirmed = await saveWrite(col.doc(sessionId).set({
         societyId: society.id, societyName: society.name, tower,
         scheduledDate, startAt, sessionType: type, status: 'scheduled', cars,
         totalCars: taskCounts.reduce((n, t) => n + t.filter(x => x.status !== 'skipped').length, 0),
@@ -89,9 +91,12 @@ export default function CreateSessionSheet({ visible, onClose }: { visible: bool
         workerNames: workers.filter(w => workerIds.includes(w.id)).map(w => w.name),
         createdAt: firestore.FieldValue.serverTimestamp(),
         updatedAt: firestore.FieldValue.serverTimestamp(),
-      });
+      }));
       onClose();
-      showDialog('Session created', `${society.name} · ${tower}, ${cars.length} car${cars.length === 1 ? '' : 's'}.`);
+      if (!confirmed) return;
+      // The session exists either way; only the workers' alert can be lost here.
+      const alerted = await adminPost('/api/admin/assign-workers', { sessionId, workerIds, isNew: true }).then(() => true, () => false);
+      showDialog('Session created', `${society.name} · ${tower}, ${cars.length} car${cars.length === 1 ? '' : 's'}.${alerted ? '' : ' The workers could not be alerted, so please tell them.'}`);
     } catch (err) {
       showDialog('Could not create session', err instanceof Error ? err.message : 'Please try again.');
     } finally {

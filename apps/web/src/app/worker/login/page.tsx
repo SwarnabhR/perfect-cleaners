@@ -5,13 +5,14 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { signInWithCustomToken, signInWithEmailAndPassword } from 'firebase/auth';
 import { collection, doc, getDoc, query, where, limit, getDocs } from 'firebase/firestore';
 import { auth, db } from '@pc/firebase';
+import { safeRedirect } from '@/lib/safe-redirect';
 import { toErrMsg } from '@/lib/api-error';
 import Icon from '@/components/ui/Icon';
 
 function WorkerLoginContent() {
   const router       = useRouter();
   const searchParams = useSearchParams();
-  const redirectTo   = searchParams.get('from') ?? '/worker/dashboard';
+  const redirectTo   = safeRedirect(searchParams.get('from'), '/worker/dashboard');
 
   const [identifier, setIdentifier] = useState('');
   const [password,   setPassword]   = useState('');

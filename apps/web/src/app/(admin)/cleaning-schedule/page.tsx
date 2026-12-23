@@ -9,7 +9,7 @@ import Eyebrow from '@/components/ui/Eyebrow';
 import Icon from '@/components/ui/Icon';
 import StatusPill from '@/components/ui/StatusPill';
 import CalendarMonth from '@/components/ui/CalendarMonth';
-import { notifyCleaningMissed } from '@/lib/notification';
+import { adminPost } from '@/lib/admin-post';
 import { sessionStatusLabel } from '@/lib/session-status';
 
 const MISSED_REASONS: { value: 'holiday' | 'worker_unavailable' | 'other'; label: string }[] = [
@@ -59,6 +59,18 @@ const inputStyle: React.CSSProperties = {
   fontSize: 14,
   outline: 'none',
 };
+
+function missedSummary(s: LiveSession, r: { sent: number; failed: number; noPhone: number; smsError?: boolean }): string {
+  const parts = [`${s.societyName} · ${s.tower} is marked missed.`];
+  if (r.smsError) parts.push('Some residents could not be texted. Check Notifications for who was reached.');
+  else if (r.sent + r.failed + r.noPhone === 0) parts.push('No cars were left uncleaned, so nobody was texted.');
+  else {
+    parts.push(`${r.sent} resident${r.sent === 1 ? '' : 's'} texted.`);
+    if (r.failed) parts.push(`${r.failed} text${r.failed === 1 ? '' : 's'} failed.`);
+    if (r.noPhone) parts.push(`${r.noPhone} without a valid phone number.`);
+  }
+  return parts.join(' ');
+}
 
 function toDate(value: unknown): Date {
   if (value && typeof (value as { toDate?: () => Date }).toDate === 'function') {
@@ -298,6 +310,8 @@ export default function CleaningSchedulePage() {
   const [missedReason, setMissedReason] = useState<'holiday' | 'worker_unavailable' | 'other'>('worker_unavailable');
   const [missedNotes,  setMissedNotes]  = useState('');
   const [missedBusy,   setMissedBusy]   = useState(false);
+  const [dialogError,  setDialogError]  = useState(''); // reassign / mark missed
+  const [notice,       setNotice]       = useState('');
 
   useEffect(() => {
     return onSnapshot(
@@ -421,6 +435,9 @@ export default function CleaningSchedulePage() {
 
       setCreating(false);
       setForm(BLANK_FORM);
+      // The session exists either way; only the workers' alert can be lost here.
+      adminPost('/api/admin/assign-workers', { sessionId, workerIds: form.workerIds, isNew: true })
+        .catch(err => setNotice(`Session created, but the workers were not alerted: ${err instanceof Error ? err.message : 'unknown error'}`));
     } catch (err: unknown) {
       console.error('[CleaningSchedule] create failed:', err instanceof Error ? err.message : err);
       setCreateError('Failed to create session. Please try again.');
@@ -457,6 +474,7 @@ export default function CleaningSchedulePage() {
   }
 
   function openReassign(session: LiveSession) {
+    setDialogError('');
     setReassigning(session);
     setReassignIds(session.workerIds ?? []);
   }
@@ -465,25 +483,17 @@ export default function CleaningSchedulePage() {
     if (!reassigning || reassignIds.length === 0 || saving) return;
     setSaving(true);
     try {
-      const selectedWorkers = workers.filter(w => reassignIds.includes(w.id));
-      await setDoc(
-        doc(db, 'cleaningSessions', reassigning.id),
-        {
-          workerIds: reassignIds,
-          workerNames: selectedWorkers.map(w => w.name),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
+      await adminPost('/api/admin/assign-workers', { sessionId: reassigning.id, workerIds: reassignIds });
       setReassigning(null);
     } catch (err: unknown) {
-      console.error('[CleaningSchedule] reassign failed:', err instanceof Error ? err.message : err);
+      setDialogError(err instanceof Error ? err.message : 'Could not reassign. Please try again.');
     } finally {
       setSaving(false);
     }
   }
 
   function openMarkMissed(session: LiveSession) {
+    setDialogError('');
     setMarkingMissed(session);
     setMissedReason('worker_unavailable');
     setMissedNotes('');
@@ -492,57 +502,15 @@ export default function CleaningSchedulePage() {
   async function handleMarkMissed() {
     if (!markingMissed || missedBusy) return;
     setMissedBusy(true);
+    setDialogError('');
     try {
-      await setDoc(
-        doc(db, 'cleaningSessions', markingMissed.id),
-        {
-          status: 'missed' as CleaningSessionStatus,
-          missedReason,
-          missedNotes: missedNotes.trim(),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-
-      // Find the next scheduled session for this tower, for a friendlier notification.
-      const nextSnap = await getDocs(query(
-        collection(db, 'cleaningSessions'),
-        where('societyId', '==', markingMissed.societyId),
-        where('tower', '==', markingMissed.tower),
-        where('status', '==', 'scheduled'),
-        orderBy('scheduledDate', 'asc'),
-        limit(1),
-      ));
-      const nextDate = nextSnap.docs[0]?.data().scheduledDate;
-      const nextDateLabel = nextDate
-        ? (nextDate.toDate?.() ?? new Date(nextDate)).toLocaleDateString('en-IN', { weekday: 'short', month: 'short', day: 'numeric' })
-        : undefined;
-
-      // Notify the affected customers, best-effort — skip anyone we don't have a phone number for.
-      const customerIds = [...new Set(markingMissed.cars.map(c => c.customerId))];
-      if (customerIds.length > 0) {
-        const recordsSnap = await getDocs(query(
-          collection(db, 'customerSocietyRecords'),
-          where('societyId', '==', markingMissed.societyId),
-          where('tower', '==', markingMissed.tower),
-        ));
-        for (const recordDoc of recordsSnap.docs) {
-          const rec = recordDoc.data();
-          if (!customerIds.includes(rec.customerId) || !rec.customerPhone) continue;
-          await notifyCleaningMissed(
-            rec.customerPhone,
-            rec.customerName ?? 'there',
-            markingMissed.societyName,
-            markingMissed.tower,
-            missedReason,
-            nextDateLabel,
-          );
-        }
-      }
-
+      const res = await adminPost<{ sent: number; failed: number; noPhone: number; smsError?: boolean }>('/api/admin/mark-missed', {
+        sessionId: markingMissed.id, reason: missedReason, notes: missedNotes.trim(),
+      });
+      setNotice(missedSummary(markingMissed, res));
       setMarkingMissed(null);
     } catch (err: unknown) {
-      console.error('[CleaningSchedule] mark missed failed:', err instanceof Error ? err.message : err);
+      setDialogError(err instanceof Error ? err.message : 'Could not mark missed. Please try again.');
     } finally {
       setMissedBusy(false);
     }
@@ -611,6 +579,15 @@ export default function CleaningSchedulePage() {
           Create Exception Session
         </button>
       </div>
+
+      {notice && (
+        <div role="status" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '10px 14px', borderRadius: 8, background: 'var(--pc-card)', border: '1px solid var(--pc-line)' }}>
+          <span style={{ fontFamily: 'var(--pc-sans)', fontSize: 13, color: 'var(--pc-fg)' }}>{notice}</span>
+          <button type="button" onClick={() => setNotice('')} aria-label="Dismiss" style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 4 }}>
+            <Icon name="x" size={14} color="var(--pc-fg-3)" />
+          </button>
+        </div>
+      )}
 
       {/* KPIs */}
       <div className="kpi-grid-3">
@@ -1102,6 +1079,12 @@ export default function CleaningSchedulePage() {
               })}
             </div>
 
+            {dialogError && (
+              <p role="alert" style={{ fontFamily: 'var(--pc-sans)', fontSize: 12.5, color: 'var(--pc-danger)', margin: '0 0 12px' }}>
+                {dialogError}
+              </p>
+            )}
+
             <div style={{ display: 'flex', gap: 10 }}>
               <button
                 type="button"
@@ -1143,7 +1126,7 @@ export default function CleaningSchedulePage() {
               Mark Cleaning Missed
             </h2>
             <p style={{ fontFamily: 'var(--pc-sans)', fontSize: 13, color: 'var(--pc-fg-3)', margin: '0 0 20px' }}>
-              {markingMissed.societyName} · {markingMissed.tower} · {formatDate(markingMissed.scheduledDate)}. Affected residents will be notified with the reason below.
+              {markingMissed.societyName} · {markingMissed.tower} · {formatDate(markingMissed.scheduledDate)}. Residents whose cars were not cleaned get an SMS with the reason below.
             </p>
 
             <p style={monoLabel}>Reason</p>
@@ -1166,6 +1149,12 @@ export default function CleaningSchedulePage() {
               placeholder="e.g., Diwali holiday, worker called in sick"
               style={{ ...inputStyle, minHeight: 70, resize: 'vertical', marginBottom: 20 } as React.CSSProperties}
             />
+
+            {dialogError && (
+              <p role="alert" style={{ fontFamily: 'var(--pc-sans)', fontSize: 12.5, color: 'var(--pc-danger)', margin: '0 0 12px' }}>
+                {dialogError}
+              </p>
+            )}
 
             <div style={{ display: 'flex', gap: 10 }}>
               <button

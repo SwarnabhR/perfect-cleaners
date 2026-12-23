@@ -14,6 +14,7 @@ import { useThemeColors } from '../../theme';
 import { adminPost } from '../../lib/webApi';
 import { toDate } from '../../lib/sessions';
 import { MIN_PASSWORD_LENGTH, USERNAME_HELP, USERNAME_RE } from '../../lib/authFlow';
+import { saveWrite } from '../../lib/saveWrite';
 
 interface WorkerRow {
   id: string; name?: string; username?: string; phone?: string; isOnline?: boolean; activeBookingId?: string | null;
@@ -131,14 +132,14 @@ export default function WorkersScreen() {
     setBusy(true);
     const chosen = societies.filter(s => picked.includes(s.id));
     try {
-      await firestore().collection('workers').doc(w.id).update({
+      const confirmed = await saveWrite(firestore().collection('workers').doc(w.id).update({
         assignedSocietyIds: chosen.map(s => s.id),
         assignedSocietyNames: chosen.map(s => s.name),
         // Clear the legacy singular fields so old readers don't show stale data.
         assignedSocietyId: null,
         assignedSocietyName: null,
-      });
-      showDialog('Saved', `${w.name ?? 'Worker'} now covers ${chosen.length} societ${chosen.length === 1 ? 'y' : 'ies'}.`);
+      }));
+      if (confirmed) showDialog('Saved', `${w.name ?? 'Worker'} now covers ${chosen.length} societ${chosen.length === 1 ? 'y' : 'ies'}.`);
     } catch (err) {
       showDialog('Could not save', err instanceof Error ? err.message : 'Please try again.');
     } finally {

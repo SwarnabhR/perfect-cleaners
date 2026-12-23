@@ -11,6 +11,7 @@ import AdminScreen from '../../../components/AdminScreen';
 import { useThemeColors } from '../../../theme';
 import { postOrQueue } from '../../../lib/outbox';
 import { useConnectivity } from '../../../lib/connectivity';
+import { saveWrite } from '../../../lib/saveWrite';
 
 type LiveApproval = PendingApproval & { id: string };
 
@@ -92,9 +93,9 @@ export default function ApprovalsScreen() {
     if (saving || !reason.trim()) return;
     setSaving(true);
     try {
-      await firestore().collection('pendingApprovals').doc(a.id).update({
+      await saveWrite(firestore().collection('pendingApprovals').doc(a.id).update({
         status: 'rejected', rejectionReason: reason.trim(),
-      });
+      }));
       setRejectingId(null);
     } catch (err) {
       showDialog('Could not reject', err instanceof Error ? err.message : 'Please try again.');

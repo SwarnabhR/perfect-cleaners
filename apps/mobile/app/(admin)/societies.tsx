@@ -11,6 +11,7 @@ import {
 } from '../../components/admin/kit';
 import { useThemeColors } from '../../theme';
 import { toDate } from '../../lib/sessions';
+import { saveWrite } from '../../lib/saveWrite';
 
 type LiveSociety = Society & { id: string };
 interface WorkerLite { id: string; name: string }
@@ -100,14 +101,14 @@ export default function SocietiesScreen() {
     const data = fromDraft(form.draft);
     try {
       if (form.mode === 'add') {
-        await firestore().collection('societies').add({
+        await saveWrite(firestore().collection('societies').add({
           ...data,
           activeResidents: 0, vehicleCount: 0, assignedWorkerIds: [],
           contractStart: firestore.FieldValue.serverTimestamp(),
           createdAt: firestore.FieldValue.serverTimestamp(),
-        });
+        }));
       } else if (selected) {
-        await firestore().collection('societies').doc(selected.id).update({ ...data, updatedAt: firestore.FieldValue.serverTimestamp() });
+        await saveWrite(firestore().collection('societies').doc(selected.id).update({ ...data, updatedAt: firestore.FieldValue.serverTimestamp() }));
       }
       setForm(null);
       setTowerInput('');
@@ -120,7 +121,7 @@ export default function SocietiesScreen() {
 
   async function toggleActive(s: LiveSociety) {
     try {
-      await firestore().collection('societies').doc(s.id).update({ isActive: !(s.isActive ?? true) });
+      await saveWrite(firestore().collection('societies').doc(s.id).update({ isActive: !(s.isActive ?? true) }));
     } catch (err) {
       showDialog('Could not update', err instanceof Error ? err.message : 'Please try again.');
     }
@@ -132,7 +133,7 @@ export default function SocietiesScreen() {
       {
         text: 'Delete', style: 'destructive', onPress: async () => {
           try {
-            await firestore().collection('societies').doc(s.id).delete();
+            await saveWrite(firestore().collection('societies').doc(s.id).delete());
             setSelectedId(null);
           } catch (err) {
             showDialog('Could not delete', err instanceof Error ? err.message : 'Please try again.');
@@ -146,8 +147,8 @@ export default function SocietiesScreen() {
     setBusy(true);
     try {
       // Read by the generate-sessions cron, so new sessions are born assigned.
-      await firestore().collection('societies').doc(s.id).update({ towerWorkerAssignments: roster });
-      showDialog('Saved', 'Tower rosters updated. New sessions for these towers will be assigned automatically.');
+      const confirmed = await saveWrite(firestore().collection('societies').doc(s.id).update({ towerWorkerAssignments: roster }));
+      if (confirmed) showDialog('Saved', 'Tower rosters updated. New sessions for these towers will be assigned automatically.');
     } catch (err) {
       showDialog('Could not save rosters', err instanceof Error ? err.message : 'Please try again.');
     } finally {
